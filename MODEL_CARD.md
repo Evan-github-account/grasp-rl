@@ -39,6 +39,8 @@ The proposal network was trained earlier on 34 kinds of household objects, witho
 | Unseen shapes | 85.5 % | 86.5 % | 89.6 % | +3.1 (+1.6 to +4.7) points | 1,635 |
 | **All** | 86.9 % | 87.5 % | **90.6 %** | +3.1 (+2.1 to +4.1) points | 4,027 |
 
+On a moving conveyor with a simulated robot arm: 210 of 228 picks (92.1 %) before and 222 of 246 (90.2 %) after learning. This is no improvement; the difference is within the uncertainty.
+
 ## Limitations
 
 - Not tested on a real robot or with real depth images.

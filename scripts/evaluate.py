@@ -2,6 +2,7 @@
 
 Per set (household, construction, unseen) and method (random, before, after): y = reward, q = predicted value, kind, id = (pile, object).
 """
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,12 @@ def main():
     a, b = (np.concatenate([z[f"{n}/{w}/y"] for n in ("household", "construction", "unseen")]) for w in ("after", "before"))
     for s, m in sorted((a[k == m].mean(), m) for m in np.unique(k) if (k == m).sum() >= 30)[:6]:
         print(f"  {m:<16} {100 * b[k == m].mean():5.1f} -> {100 * s:5.1f}   of {(k == m).sum()}")
+
+    print("\nmoving conveyor: successful picks before / after learning")
+    r = list(csv.DictReader(open(Path(__file__).resolve().parents[1] / "results/conveyor_test.csv")))
+    for n in ("household", "construction", "unseen", ""):
+        k = [[x["result"] == "ok" for x in r if x["weights"] == w and n in ("", x["group"])] for w in ("before", "after")]
+        print(f"  {n or 'all':<13} " + "  /  ".join(f"{sum(v)} of {len(v)} ({100 * sum(v) / len(v):.1f} %)" for v in k))
 
 
 if __name__ == "__main__":

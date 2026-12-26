@@ -10,7 +10,7 @@
 
 ## Abstract
 
-Grasp quality is often learned from geometric labels, which only approximate what happens when the gripper closes. Grasp RL learns it from the outcome of picks instead. A fixed proposal network suggests grasps for every object, the gripper tries them in a physics simulation, and a value network learns which ones succeed. Each pick is one episode of one step: the state is a height map, the action is a grasp, and the reward is 1 if the object is carried away. After about 48,000 simulated picks, the success rate on new scenes rose from 87.5 % to 90.6 %, and the error of the predicted values fell clearly, although the values remain too confident. All results come from simulation; the model has not been tested on a real robot.
+Grasp quality is often learned from geometric labels, which only approximate what happens when the gripper closes. Grasp RL learns it from the outcome of picks instead. A fixed proposal network suggests grasps for every object, the gripper tries them in a physics simulation, and a value network learns which ones succeed. Each pick is one episode of one step: the state is a height map, the action is a grasp, and the reward is 1 if the object is carried away. After about 48,000 simulated picks, the success rate on new scenes rose from 87.5 % to 90.6 %, and the error of the predicted values fell clearly, although the values remain too confident. In a smaller test with a simulated robot arm and a moving conveyor, learning brought no improvement (92.1 % before, 90.2 % after, within the uncertainty). All results come from simulation; the model has not been tested on a real robot.
 
 ## Contents
 
@@ -116,6 +116,17 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 
 "Unseen shapes" are ten unusual shapes such as rings, cones, elbows and stars that were never used for learning.
 
+**Picking from a moving conveyor with a simulated robot arm.** Both versions ran in the same 14 scenes of 25 s, which mix all three groups:
+
+| Objects | Before learning | After learning |
+|---|---|---|
+| Household and packaging | 123 of 139 | 120 of 133 |
+| Construction and demolition | 37 of 38 | 47 of 50 |
+| Unseen shapes | 50 of 51 | 55 of 63 |
+| **All** | **210 of 228 (92.1 %)** | **222 of 246 (90.2 %)** |
+
+Here learning did **not** improve the success rate. The difference of −1.9 points (95 % interval −5.5 to +2.6) is within the statistical uncertainty. On the conveyor, the planner chooses which object to pick and also weighs the time of each pick, which was not part of the learning.
+
 **What the results show.**
 
 - Most of the success comes from the proposals and the contact checks: a random allowed grasp already succeeds in 86.9 % of the picks. Before learning, the network chose hardly better than that.
@@ -184,7 +195,7 @@ Run the tests with `pip install -e ".[dev]"` and `python -m pytest`. See [CONTRI
 ## Limitations
 
 - Not yet tested on a real robot. Friction, weight and depth noise are assumptions of the simulation.
-- The picks were simulated with the gripper alone on a resting pile. The robot arm and the moving conveyor were represented only by the random position error.
+- Learning used the gripper alone on a resting pile. Its advantage there was not confirmed with a simulated robot arm and a moving conveyor.
 - Only the choice among proposals is learned. If no proposal fits an object, learning cannot help.
 - The camera must look down on a flat surface, and approach directions are limited to 30° from vertical.
 - Always check reachability and collisions with your own robot before executing a grasp.
