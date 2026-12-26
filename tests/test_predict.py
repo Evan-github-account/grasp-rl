@@ -1,0 +1,60 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from grasp_rl import GraspPredictor, Limits
+from grasp_rl import gripper as gr
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def net():
+    return GraspPredictor(device="cpu")
+
+
+def run(net, n=1, labels=True):
+    s = np.load(ROOT / f"examples/scene_{n}.npz")
+    return net.predict(s["depth"].astype(np.float32) / 1000, s["K"], s["T"], s["area"], s["labels"] if labels else None), s
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_grasps_respect_the_limits(net, n):
+    g, s = run(net, n)
+    a = s["area"]
+    assert len(np.unique(g["id"])) >= 3
+    assert (np.diff(g["score"]) <= 0).all() and g["score"].max() <= 1
+    assert np.hypot(g["rot"][:, 1], g["rot"][:, 2]).max() <= np.radians(30) + 1e-6
+    assert g["width"].min() >= .020 and g["width"].max() < .125 and g["pos"][:, 2].min() > 0
+    assert (g["pos"][:, 0] >= a[0]).all() and (g["pos"][:, 0] <= a[1]).all()
+    assert np.unique(g["id"], return_counts=True)[1].max() <= 3
+
+
+def test_axes(net):
+    g, _ = run(net)
+    assert np.allclose(np.linalg.norm(g["approach"], axis=1), 1) and np.allclose((g["approach"] * g["opening"]).sum(1), 0)
+    assert np.allclose(np.degrees(np.arccos(-g["approach"][:, 2])), np.degrees(np.hypot(g["rot"][:, 1], g["rot"][:, 2])))
+
+
+def test_same_input_same_result(net):
+    a, b = run(net)[0], run(net)[0]
+    assert all(np.array_equal(a[k], b[k]) for k in a)
+
+
+def test_depth_only(net):
+    assert len(run(net, labels=False)[0]["score"])
+
+
+def test_vertical_only():
+    g, _ = run(GraspPredictor(device="cpu", limits=Limits(max_lean=5)))
+    assert np.hypot(g["rot"][:, 1], g["rot"][:, 2]).max() <= np.radians(5) + 1e-6
+
+
+def test_empty_scene(net):
+    s = np.load(ROOT / "examples/scene_1.npz")
+    assert len(net.predict(np.zeros(s["depth"].shape), s["K"], s["T"], s["area"])["score"]) == 0
+
+
+def test_jaw_width():
+    assert np.allclose(gr.tip_gap(gr.jaw_angle(.06)), .06)

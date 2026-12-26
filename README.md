@@ -1,0 +1,194 @@
+# Grasp RL
+
+**Reinforcement learning of grasp selection for an angular two-jaw gripper in cluttered scenes**
+
+![License](https://img.shields.io/badge/license-Apache--2.0-blue) ![Python](https://img.shields.io/badge/python-3.9%2B-blue) ![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-orange)
+
+![Overview](figures/teaser.png)
+
+*From left to right: the depth input shown as height, the proposed actions, the actions that pass the contact checks (up to six per object), and the action with the highest value for each object. Darker blue means a higher value.*
+
+## Abstract
+
+Grasp quality is often learned from geometric labels, which only approximate what happens when the gripper closes. Grasp RL learns it from the outcome of picks instead. A fixed proposal network suggests grasps for every object, the gripper tries them in a physics simulation, and a value network learns which ones succeed. Each pick is one episode of one step: the state is a height map, the action is a grasp, and the reward is 1 if the object is carried away. After about 48,000 simulated picks, the success rate on new scenes rose from 87.5 % to 90.6 %, and the error of the predicted values fell clearly, although the values remain too confident. All results come from simulation; the model has not been tested on a real robot.
+
+## Contents
+
+[Installation](#installation) · [Quick start](#quick-start) · [Method](#method) · [Training objects](#training-objects) · [Results](#results) · [Interface](#interface) · [Supported grippers](#supported-grippers) · [Repository](#repository) · [Limitations](#limitations) · [License](#license)
+
+## Installation
+
+Requires Python 3.9 or newer. For a GPU, first install the matching build of [PyTorch](https://pytorch.org/get-started/locally/). Then run this in the repository folder:
+
+```
+pip install -e .
+```
+
+The weights are included in `weights/`.
+
+## Quick start
+
+```
+python predict.py examples/scene_1.npz
+python predict.py examples/scene_1.npz --depth-only
+```
+
+The first command uses the object outlines stored with the scene. The second finds the objects in the depth image itself. Both print the best grasps and draw them to `result.png`.
+
+```python
+from grasp_rl import GraspPredictor
+
+net = GraspPredictor()
+grasps = net.predict(depth, K, T, area, labels)
+print(grasps["pos"][0], grasps["approach"][0], grasps["score"][0])
+```
+
+## Method
+
+![Learning loop](figures/fig1_learning_loop.png)
+
+**Figure 1. Learning loop.** Proposed grasps are tried in simulation. The outcomes are stored in a replay buffer, and the value network is fitted to all of them before the next round.
+
+**Problem.** Choosing a grasp is treated as a contextual bandit, which is reinforcement learning with episodes of one step:
+
+| Element | Definition |
+|---|---|
+| State $s$ | height map of the scene, computed from one noisy depth image |
+| Action $a$ | grasp $(x, y, z, \psi, \ell_x, \ell_y, w)$: tool centre point, yaw, lean of the approach direction (up to 30°) and width |
+| Reward $r$ | 1 if the gripper lifts the object and carries it sideways without losing it, otherwise 0 |
+| Value $Q(s, a)$ | estimate of the expected reward, that is, of the probability of success |
+| Policy | the allowed action with the highest value for each object |
+
+**Disturbances.** Every simulated pick is executed with a random position error (standard deviation 12 mm along and 6 mm across the conveyor direction, and 6° in yaw). The network therefore learns which grasps still work when the gripper is slightly off.
+
+**Actions.** A diffusion transformer proposes 48 grasps per object. It is not changed by the reinforcement learning. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too. Grasps that would touch other objects or exceed the limits of the gripper are removed before the choice.
+
+**Learning.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
+
+$$\min_\theta \; \mathbb{E}_{(s,a,r)} \left[ -r \log Q_\theta(s,a) - (1-r) \log (1 - Q_\theta(s,a)) \right]$$
+
+The value network starts from weights that were trained on geometric grasp labels. These weights are the "before learning" baseline in the results.
+
+![Networks](figures/fig2_networks.png)
+
+**Figure 2. Network layers.** (a) The proposal network turns 48 noisy grasps into clean grasps in 8 denoising steps. (b) One of its decoder blocks; the diffusion time $t$ scales and shifts the features. (c) The value network sees a 16 × 8 cm patch of the height map in the frame of the gripper, together with the pose. "/2" marks a stride of 2; every convolution is 3 × 3 with batch normalisation and ReLU. The networks have 2.96 M and 0.49 M parameters.
+
+## Training objects
+
+The piles contain 5 to 16 objects: more than half are household objects and packaging, about 30 % are construction and demolition material, and the rest are random shapes without any real counterpart.
+
+| Group | Objects |
+|---|---|
+| Household and packaging (49 kinds) | bottles, jugs, cans, tins, jars, cartons, boxes, trays, cups, mugs, buckets, bags, tubes, lids, film, pans, hangers and others |
+| Construction and demolition (12 kinds) | timber beam, plank, plywood, broken lath, stone, concrete, brick, tile, gypsum board, foam block, foam corner, PVC pipe |
+| Random shapes | one to four joined random bodies |
+
+![Training objects](figures/fig3_training_objects.png)
+
+**Figure 3. All 61 kinds of training objects and three examples of random shapes,** not to scale. The prints are generic and show no real brands.
+
+**Weight.** The weight of construction material follows from its volume and density. It ranges from about 3 g for small foam pieces to more than 1.5 kg for bricks.
+
+**Random deformation as data augmentation.** No two objects are the same. Every object gets random proportions, a random size and a random bend, twist, taper and up to three dents. Soft materials deform strongly; stone, glass and thick steel hardly at all. Soft objects also give way between the jaws.
+
+![Deformation](figures/fig4_deformation.png)
+
+**Figure 4. Random size and deformation.** Left: the undeformed object. Right: random samples, to the same scale within each row.
+
+## Results
+
+![Learning curve](figures/fig5_learning.png)
+
+**Figure 5. Learning curve** on 150 test piles per set that were not used for learning. (a) Success of the policy; the bands show one standard error. (b) Mean squared error of the predicted value (Brier score); lower is better. The first point is the state before learning.
+
+**Final test.** The final comparison uses 200 new piles per set that were used for nothing else. The policy picks every object that has an allowed grasp, each time from the untouched pile. Both versions get the same proposals and the same random errors.
+
+| Objects | Random allowed grasp | Before learning | After learning | Change (95 % interval) | Picks |
+|---|---|---|---|---|---|
+| Household and packaging | 88.3 % | 88.7 % | 92.6 % | +3.9 (+2.3 to +5.5) points | 1,278 |
+| Construction and demolition | 87.3 % | 87.7 % | 89.9 % | +2.2 (+0.5 to +3.7) points | 1,114 |
+| Unseen shapes | 85.5 % | 86.5 % | 89.6 % | +3.1 (+1.6 to +4.7) points | 1,635 |
+| **All** | 86.9 % | 87.5 % | **90.6 %** | +3.1 (+2.1 to +4.1) points | 4,027 |
+
+![Results](figures/fig6_results.png)
+
+**Figure 6. Final test.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 25 picks are left out. The dashed line is a perfect prediction.
+
+"Unseen shapes" are ten unusual shapes such as rings, cones, elbows and stars that were never used for learning.
+
+**What the results show.**
+
+- Before learning, the network chose hardly better than a random allowed grasp. The contact checks did most of the work.
+- Learning removed about 25 % of the remaining failures.
+- The value after learning separates good from risky picks, but it is too confident and should not be read as an exact probability. Of the 3,921 picks with a value of at least 0.8 (mean 1.00), 92.0 % succeeded. Of the 58 picks with a value below 0.2 (mean 0.05), 29.3 % succeeded.
+- Some objects did not improve. Rings (62.8 % after learning, 64.3 % before) and plywood (67.4 % after, 74.4 % before) remain the most difficult; with 129 and 43 picks, these two changes are within the statistical uncertainty.
+
+![Predictions](figures/fig7_predictions.png)
+
+**Figure 7. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
+
+To recompute the table and redraw the figures:
+
+```
+python scripts/evaluate.py
+pip install -e ".[figures]"
+python scripts/make_figures.py
+```
+
+## Interface
+
+`GraspPredictor(weights, device, limits).predict(depth, K, T, area, labels=None, unknown=True)`
+
+| Input | Meaning |
+|---|---|
+| `depth` | (h, w), metres, 0 = no measurement |
+| `K` | (3, 3) camera matrix |
+| `T` | (3, 4) transform from the camera's optical frame to the support plane, z up, plane at z = 0 |
+| `area` | (x min, x max, y min, y max) in which grasps are wanted, metres |
+| `labels` | optional (h, w), object id per pixel, −1 = none |
+| `unknown` | also find objects without a label in the depth image |
+
+| Output, best first | Meaning |
+|---|---|
+| `pos` | tool centre point, metres |
+| `rot` | yaw and lean x, y, radians |
+| `approach`, `opening` | unit vectors: approach direction and jaw opening direction |
+| `width` | opening between the finger tips at contact, metres |
+| `score` | value Q, 0 to 1; higher is better, but too confident (see [Results](#results)) |
+| `id` | object the grasp belongs to |
+| `labels` | the object id per pixel that was used (not sorted) |
+
+`Limits(min_score=0.8)` returns only grasps with a value of at least 0.8. `Limits` also sets the largest lean, the range of widths and the number of grasps per object.
+
+## Supported grippers
+
+The model was trained and tested in simulation with an **angular gripper**: two jaws that swing about fixed shafts, with a maximum opening of about 17 cm. A **parallel gripper** can use the same output format, but this has not been tested. The learned values depend on the shape and motion of the gripper, so another gripper needs new learning. The geometry is defined in `grasp_rl/gripper.py`.
+
+## Repository
+
+```
+grasp_rl/          networks, prediction, contact checks, gripper geometry, drawing
+weights/           learned weights
+examples/          three simulated scenes that were not used for learning
+results/           learning curve and outcome of every pick of the final test
+scripts/           evaluation and figures
+figures/           all figures
+tests/             automatic tests
+predict.py         command line example
+MODEL_CARD.md      intended use, training details, evaluation
+```
+
+Run the tests with `pip install -e ".[dev]"` and `python -m pytest`. See [CONTRIBUTING.md](CONTRIBUTING.md) if you want to contribute.
+
+## Limitations
+
+- Not yet tested on a real robot. Friction, weight and depth noise are assumptions of the simulation.
+- The picks were simulated with the gripper alone on a resting pile. The robot arm and the moving conveyor were represented only by the random position error.
+- Only the choice among proposals is learned. If no proposal fits an object, learning cannot help.
+- The camera must look down on a flat surface, and approach directions are limited to 30° from vertical.
+- Always check reachability and collisions with your own robot before executing a grasp.
+- The simulator and the training code are not included.
+
+## License
+
+The code, weights, example scenes, results and figures are released under the [Apache License 2.0](LICENSE). You may use, modify and redistribute them, including commercially, if you keep the licence and copyright notices and state your changes. They come without warranty.
