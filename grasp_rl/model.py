@@ -1,4 +1,4 @@
-"""Actions and action values: a diffusion model proposes grasps for every item, a second network gives the value Q(s, a) of each one.
+"""Actions and action values: a proposal network suggests grasps for every item, a second network gives the value Q(s, a) of each one.
 
 Q was learned from the outcome of simulated picks (reward 1 = carried away), so it estimates the probability of success. Its input is
 the height map in the frame of the gripper and the pose.
@@ -11,7 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 N_ITEM, N_NEAR, N_CENTRE, KNN = 256, 128, 48, 16                    # points: of the item, around it; tokens; points per token
-STEPS, SAMPLES, SAMPLE_STEPS = 100, 48, 8                           # diffusion steps in training; grasps per item; steps when used
+STEPS, SAMPLES, SAMPLE_STEPS = 100, 48, 8                           # noise steps in training; grasps per item; steps when used
 PATCH = (32, 16)                                                    # cells along the opening / across
 PATCH_SIZE = (.160, .080)                                           # m
 NEAR = .07                                                          # m around the item that count as neighbourhood
@@ -38,7 +38,7 @@ def alpha_bar(t):
 
 
 class Block(nn.Module):
-    """Grasp tokens look at the item; the diffusion time shifts and scales the features."""
+    """Grasp tokens look at the item; the noise time t shifts and scales the features."""
 
     def __init__(self, d, heads=4):
         super().__init__()
@@ -153,7 +153,7 @@ def item_points(H, L, x0, y0, cell, rng, n_item=N_ITEM, n_near=N_NEAR, ids=None,
     return np.array(keep, int), np.array(cen, np.float32).reshape(-1, 2), np.array(out, np.float32).reshape(-1, n, 4)
 
 
-class GraspDiffusion:
+class PolicyNetworks:
     """Both networks together: grasps with scores for all items of one height map."""
 
     def __init__(self, path, use_gpu=False):

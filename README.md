@@ -47,7 +47,7 @@ print(grasps["pos"][0], grasps["approach"][0], grasps["score"][0])
 
 ![Learning loop](figures/fig1_learning_loop.png)
 
-**Figure 1. Learning loop.** Proposed grasps are tried in simulation. The outcomes are stored in a replay buffer, and the value network is fitted to all of them before the next round.
+**Figure 1. Learning loop.** The proposal network suggests grasps for each object, and the value network rates them. Chosen grasps are tried in simulation, and the outcomes are stored in a replay buffer. After each round, the value network is fitted to all outcomes so far. Only the value network learns.
 
 **Problem.** Choosing a grasp is treated as a contextual bandit, which is reinforcement learning with episodes of one step:
 
@@ -61,7 +61,7 @@ print(grasps["pos"][0], grasps["approach"][0], grasps["score"][0])
 
 **Disturbances.** Every simulated pick is executed with a random position error (standard deviation 12 mm along and 6 mm across the conveyor direction, and 6° in yaw). The network therefore learns which grasps still work when the gripper is slightly off.
 
-**Actions.** A diffusion transformer proposes 48 grasps per object. It is not changed by the reinforcement learning. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too. Grasps that would touch other objects or exceed the limits of the gripper are removed before the choice.
+**Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. It is not changed by the reinforcement learning, so the policy can only be as good as its proposals. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too. Grasps that would touch other objects or exceed the limits of the gripper are removed before the choice.
 
 **Learning.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
 
@@ -71,7 +71,7 @@ The value network starts from weights that were trained on geometric grasp label
 
 ![Networks](figures/fig2_networks.png)
 
-**Figure 2. Network layers.** (a) The proposal network turns 48 noisy grasps into clean grasps in 8 denoising steps. (b) One of its decoder blocks; the diffusion time $t$ scales and shifts the features. (c) The value network sees a 16 × 8 cm patch of the height map in the frame of the gripper, together with the pose. "/2" marks a stride of 2; every convolution is 3 × 3 with batch normalisation and ReLU. The networks have 2.96 M and 0.49 M parameters.
+**Figure 2. Network layers.** (a) Proposal network: 48 noisy grasps attend to 48 tokens of the object and become clean grasps. (b) One decoder block; the noise level $t$ scales and shifts the normalised features. (c) Value network: every solid is a feature map with its number of channels and its size; C joins the image features with the pose (height, lean along and across the jaws, total lean, opening width). The networks have 2.96 M and 0.49 M parameters.
 
 ## Training objects
 
@@ -118,7 +118,7 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 
 **What the results show.**
 
-- Before learning, the network chose hardly better than a random allowed grasp. The contact checks did most of the work.
+- Most of the success comes from the proposals and the contact checks: a random allowed grasp already succeeds in 86.9 % of the picks. Before learning, the network chose hardly better than that.
 - Learning removed about 25 % of the remaining failures.
 - The value after learning separates good from risky picks, but it is too confident and should not be read as an exact probability. Of the 3,921 picks with a value of at least 0.8 (mean 1.00), 92.0 % succeeded. Of the 58 picks with a value below 0.2 (mean 0.05), 29.3 % succeeded.
 - Some objects did not improve. Rings (62.8 % after learning, 64.3 % before) and plywood (67.4 % after, 74.4 % before) remain the most difficult; with 129 and 43 picks, these two changes are within the statistical uncertainty.
@@ -133,6 +133,7 @@ To recompute the table and redraw the figures:
 python scripts/evaluate.py
 pip install -e ".[figures]"
 python scripts/make_figures.py
+python scripts/make_architecture.py
 ```
 
 ## Interface

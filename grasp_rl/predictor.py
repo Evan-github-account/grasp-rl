@@ -7,7 +7,7 @@ import numpy as np
 
 from . import checks
 from . import gripper as gr
-from .model import GraspDiffusion
+from .model import PolicyNetworks
 
 WEIGHTS = Path(__file__).resolve().parents[1] / "weights/grasp_rl.pt"
 CELL = .004                                     # m, height map resolution the networks were trained with
@@ -33,7 +33,7 @@ class GraspPredictor:
 
     def __init__(self, weights=WEIGHTS, device=None, limits=None):
         import torch
-        self.net = GraspDiffusion(str(weights), torch.cuda.is_available() if device is None else str(device).startswith("cuda"))
+        self.net = PolicyNetworks(str(weights), torch.cuda.is_available() if device is None else str(device).startswith("cuda"))
         self.lim = limits or Limits()
 
     # ---------------------------------------------------------------- input
