@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import checks
+from . import checks, fast
 from . import gripper as gr
 from .model import PolicyNetworks
 
@@ -34,6 +34,7 @@ class GraspPredictor:
     def __init__(self, weights=WEIGHTS, device=None, limits=None):
         import torch
         self.net = PolicyNetworks(str(weights), torch.cuda.is_available() if device is None else str(device).startswith("cuda"))
+        self.gpu = self.net.dev != "cpu"                            # geometry on the graphics card as well, as far as possible
         self.lim = limits or Limits()
 
     # ---------------------------------------------------------------- input
@@ -41,6 +42,8 @@ class GraspPredictor:
         """Highest point per cell, cells without depth, object id per cell, origin."""
         x0, y0 = area[0] - .16, area[2] - .02                       # the surroundings matter for the checks
         nx, ny = int((area[1] - area[0] + .32) / CELL), int((area[3] - area[2] + .04) / CELL)
+        if self.gpu:
+            return (*fast.height_map(depth, labels, K, T, x0, y0, nx, ny, CELL, self.net.dev), x0, y0)
         v, u = np.nonzero(depth > 0)
         z = depth[v, u].astype(float)
         p = np.stack([(u + .5 - K[0, 2]) * z / K[0, 0], (v + .5 - K[1, 2]) * z / K[1, 1], z], -1) @ T[:, :3].T + T[:, 3]
@@ -55,9 +58,8 @@ class GraspPredictor:
         return cv2.medianBlur(np.maximum(H, 0), 3), hole, L, x0, y0
 
     @staticmethod
-    def segment(depth, labels, K, T, area, low=.014, step=.012, least=350):
-        """Adds everything that stands on the plane but has no label yet, separated at height steps. Returns labels, new ids."""
-        labels = labels.copy()
+    def _raised(depth, labels, K, T, area, low, step):
+        """Pixels that stand on the plane without a label, and those of them that are not at a height step."""
         v, u = np.indices(depth.shape) + .5
         ray = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(depth.shape)], -1) @ T[:, :3].T
         z = cv2.medianBlur(np.where(depth > 0, ray[..., 2] * depth + T[2, 3], 0).astype(np.float32), 5)
@@ -66,8 +68,14 @@ class GraspPredictor:
         up = (z > low) & (cv2.dilate(np.uint8(labels >= 0), np.ones((9, 9))) == 0) & (x > area[0] - .16) & (x < area[1] + .16) & (y > area[2] + .012) & (y < area[3] - .012)
         up = cv2.morphologyEx(np.uint8(up), cv2.MORPH_OPEN, np.ones((5, 5)))
         core = np.uint8((up > 0) & (cv2.morphologyEx(z, cv2.MORPH_GRADIENT, np.ones((3, 3))) < step))
+        return up, core
+
+    def segment(self, depth, labels, K, T, area, low=.014, step=.012, least=350):
+        """Adds everything that stands on the plane but has no label yet, separated at height steps. Returns labels, new ids."""
+        labels = labels.copy()
+        up, core = fast.raised(depth, labels, K, T, area, low, step, self.net.dev) if self.gpu else self._raised(depth, labels, K, T, area, low, step)
         n, part, stat, _ = cv2.connectedComponentsWithStats(core, connectivity=4)
-        lab = np.zeros(z.shape, np.int32)
+        lab = np.zeros(depth.shape, np.int32)
         for i, k in enumerate([k for k in range(1, n) if stat[k, cv2.CC_STAT_AREA] >= least / 3]):
             lab[part == k] = i + 1
         for _ in range(6):                                          # give the steep edges back to the part they belong to
@@ -110,6 +118,17 @@ class GraspPredictor:
         T = cv2.dilate(H, np.ones((5, 5)))[::2, ::2]
         return dict(H=H, L=L, C=C, own=own, top=top, T=T, x0=x0, y0=y0, area=area)
 
+    @staticmethod
+    def _missing(C, z, rot, i, j):
+        """Height by which each grasp is too low for the open gripper to stay clear of everything."""
+        P, kind = gr.body_points()
+        P = np.einsum("nij,kj->nki", gr.tool_axes(rot), P)
+        u, v = np.round(P[..., 0] / CELL).astype(int) + i[:, None], np.round(P[..., 1] / CELL).astype(int) + j[:, None]
+        inside = (u >= 0) & (u < C.shape[1]) & (v >= 0) & (v < C.shape[0])
+        maps = np.stack(checks.height_maps(C, CELL))
+        there = np.where(inside, maps[kind[None], v.clip(0, C.shape[0] - 1), u.clip(0, C.shape[1] - 1)], np.where(kind == 0, .3, 0.)[None])
+        return np.maximum(.003 - (z[:, None] + P[..., 2] - there).min(1), 0)
+
     def _select(self, m, pose, p, own, per_object, most):
         """Drops grasps outside the limits or with contact, keeps the best ones."""
         c, H, x0, y0, a = self.lim, m["H"], m["x0"], m["y0"], m["area"]
@@ -122,19 +141,18 @@ class GraspPredictor:
         if not len(p):
             return none
         z, rot, width = np.maximum(pose[:, 2], gr.Z_MIN + .017 * np.sin(lean)), pose[:, 3:6], pose[:, 6]
-        P, kind = gr.body_points()
-        P = np.einsum("nij,kj->nki", gr.tool_axes(rot), P)
-        u, v = np.round(P[..., 0] / CELL).astype(int) + i[:, None], np.round(P[..., 1] / CELL).astype(int) + j[:, None]
-        inside = (u >= 0) & (u < H.shape[1]) & (v >= 0) & (v < H.shape[0])
-        maps = np.stack(checks.height_maps(m["C"], CELL))
-        there = np.where(inside, maps[kind[None], v.clip(0, H.shape[0] - 1), u.clip(0, H.shape[1] - 1)], np.where(kind == 0, .3, 0.)[None])
-        up = np.maximum(.003 - (z[:, None] + P[..., 2] - there).min(1), 0)             # a little too low: grasp higher
+        if self.gpu:
+            touch = fast.Contact(m["C"], m["own"], x0, y0, CELL, self.net.dev)
+            up = touch.missing(z, rot, i, j)
+        else:
+            up = self._missing(m["C"], z, rot, i, j)
         z = z + up
         ok = (up < .012) & (m["T"][j // 2, i // 2] - z > c.min_engage) & (width < c.max_width) & (width >= c.min_width)
         pose[:, 2] = z
         if m["own"] is not None:
             n = np.flatnonzero(ok)
-            ok[n[checks.closing_hits(m["C"], m["own"], x0, y0, CELL, pose[n, :3], rot[n], width[n], own[n])]] = False
+            g = pose[n, :3], rot[n], width[n], own[n]
+            ok[n[touch.closing_hits(*g) if self.gpu else checks.closing_hits(m["C"], m["own"], x0, y0, CELL, *g)]] = False
         p = p * ok
         keep, count, near = [], {}, np.zeros(len(p), int)
         for n in np.argsort(-p):

@@ -138,14 +138,17 @@ Here learning did **not** improve the success rate. The difference of −1.9 poi
 
 **Figure 7. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
 
-To recompute the table and redraw the figures:
+To recompute the table:
 
 ```
 python scripts/evaluate.py
-pip install -e ".[figures]"
-python scripts/make_figures.py
-python scripts/make_architecture.py
 ```
+
+## Speed
+
+With a GPU, the networks, the height map, the search for raised areas and the contact checks run on it. Only small steps remain on the CPU, such as finding connected regions. Without a GPU everything runs on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
+
+One image takes about 0.18 to 0.19 s on a laptop with an RTX 3050 Ti, everything included, measured on the three example scenes while other programs were running.
 
 ## Interface
 
@@ -179,11 +182,11 @@ The model was trained and tested in simulation with an **angular gripper**: two 
 ## Repository
 
 ```
-grasp_rl/          networks, prediction, contact checks, gripper geometry, drawing
+grasp_rl/          networks, prediction, contact checks (on the GPU: fast.py), gripper geometry, drawing
 weights/           learned weights
 examples/          three simulated scenes that were not used for learning
 results/           learning curve and outcome of every pick of the final test
-scripts/           evaluation and figures
+scripts/           evaluation
 figures/           all figures
 tests/             automatic tests
 predict.py         command line example

@@ -58,3 +58,14 @@ def test_empty_scene(net):
 
 def test_jaw_width():
     assert np.allclose(gr.tip_gap(gr.jaw_angle(.06)), .06)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_gpu_geometry_gives_the_same(net, n):
+    """The torch version of the geometry (used with a GPU, here on the CPU) against the numpy version."""
+    a, _ = run(net, n, labels=n != 2)
+    other = GraspPredictor(device="cpu")
+    other.gpu = True
+    b, _ = run(other, n, labels=n != 2)
+    assert np.array_equal(a["labels"], b["labels"]) and np.array_equal(a["id"], b["id"])
+    assert all(np.allclose(a[k], b[k], atol=1e-5) for k in ("pos", "rot", "width", "score"))
