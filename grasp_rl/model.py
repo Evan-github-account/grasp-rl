@@ -175,14 +175,14 @@ class PolicyNetworks:
         return torch.sigmoid(self.dis(x, e)).cpu().numpy().astype(float)
 
     @torch.no_grad()
-    def __call__(self, H, L, x0, y0, cell, ids):
-        """Poses (n, 7), scores, item ids."""
+    def __call__(self, H, L, x0, y0, cell, ids, samples=SAMPLES):
+        """Poses (n, 7), scores, item ids; `samples` grasps per item, each one is generated independently."""
         ids, cen, pts = item_points(H, L, x0, y0, cell, np.random.default_rng(0), ids=ids)
         if not len(ids):
             return np.zeros((0, 7)), np.zeros(0), np.zeros(0, int)
         t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(self.dev)
-        g = self.gen.sample(t(pts), rng=torch.Generator(self.dev).manual_seed(0))
+        g = self.gen.sample(t(pts), samples, rng=torch.Generator(self.dev).manual_seed(0))
         pose = decode(g, t(cen)[:, None]).reshape(-1, 7)
-        item = t(ids).repeat_interleave(SAMPLES)
+        item = t(ids).repeat_interleave(samples)
         x, e = patches(t(H.astype(np.float32))[None], t(L.astype(np.int64))[None], torch.zeros_like(item), item, pose, x0, y0, cell)
         return pose.cpu().numpy().astype(float), torch.sigmoid(self.dis(x, e)).cpu().numpy().astype(float), item.cpu().numpy()

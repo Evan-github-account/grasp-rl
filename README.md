@@ -14,7 +14,7 @@ Grasp quality is often learned from geometric labels, which only approximate wha
 
 ## Contents
 
-[Installation](#installation) · [Quick start](#quick-start) · [Method](#method) · [Training objects](#training-objects) · [Results](#results) · [Speed](#speed) · [Interface](#interface) · [Supported grippers](#supported-grippers) · [Repository](#repository) · [Limitations](#limitations) · [License](#license)
+[Installation](#installation) · [Quick start](#quick-start) · [Method](#method) · [Collision and stacking removal](#collision-and-stacking-removal) · [Training objects](#training-objects) · [Results](#results) · [Speed](#speed) · [Interface](#interface) · [Supported grippers](#supported-grippers) · [Repository](#repository) · [Limitations](#limitations) · [License](#license)
 
 ## Installation
 
@@ -65,7 +65,7 @@ The arguments and results are described in [Interface](#interface).
 
 **Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. It is not changed by the reinforcement learning, so the policy can only be as good as its proposals. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too.
 
-**Collision and stacking removal.** A separate algorithm without a network decides which actions are allowed. It uses only geometry and is not part of the learning. It leaves out objects that lie below another one, and removes grasps where the open gripper or the closing fingers would touch another object, or that exceed the limits of the gripper.
+**Removal.** A separate algorithm without a network decides which actions are allowed; see [below](#collision-and-stacking-removal).
 
 **Learning.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
 
@@ -77,6 +77,35 @@ The value network starts from weights that were trained on geometric grasp label
 
 **Figure 2. Network layers.** (a) Proposal network: 48 noisy grasps attend to 48 tokens of the object and become clean grasps. (b) One decoder block; the noise level $t$ scales and shifts the normalised features. (c) Value network: every solid is a feature map with its number of channels and its size; C joins the image features with the pose (height, lean along and across the jaws, total lean, opening width). The networks have 2.96 M and 0.49 M parameters.
 
+## Collision and stacking removal
+
+The networks propose and rate grasps for **every** object, including objects that lie under others. Whether a grasp can be executed is decided by a separate algorithm. It uses only geometry: nothing in it is learned, and it can be adjusted or replaced without touching the weights.
+
+![Removal](figures/fig3_removal.png)
+
+**Figure 3. Before and after the removal.** Top: the grasp with the highest value for every object. Bottom: the grasps that remain, and the reason why the other objects have none (marks beyond the edge of the picture are not shown).
+
+**Input:** height map, object id per cell, all proposed grasps. **Output:** the grasps that can be executed, and one reason for every object without any.
+
+| Step | Test | Grasp is removed when |
+|---|---|---|
+| 1. Hidden areas | Cells the camera cannot see get the height of the highest cell beside them | never; this makes the next steps careful |
+| 2. Stacking | Compare the height on both sides of the visible outline of an object | something else is more than 1 cm higher along more than 12 % of the outline: the object lies below it |
+| 3. Open gripper | Place the fingers and the housing at the grasp and compare them with the height map | the gripper would have to be raised by 12 mm or more to stay clear |
+| 4. Limits | Finger tips below the top of the object, opening, lean, score | less than 14 mm deep, an opening outside 20 to 125 mm, a lean over 30°, or a score of 0.02 or less |
+| 5. Closing | Follow the finger tips from open to closed | a finger would sweep into another object |
+| 6. Duplicates | Keep the highest scores | two better grasps lie within 25 mm, or the object already has 3 |
+
+The two parts can be used on their own:
+
+```python
+proposals = net.propose(depth, K, T, area, labels)     # networks only: every object, every grasp
+grasps = net.remove_collisions(proposals)              # geometry only
+print(grasps["rejected"]["id"], grasps["rejected"]["reason"])
+```
+
+`predict` runs both.
+
 ## Training objects
 
 The piles contain 5 to 16 objects: more than half are household objects and packaging, about 30 % are construction and demolition material, and the rest are random shapes without any real counterpart.
@@ -87,23 +116,23 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 | Construction and demolition (12 kinds) | timber beam, plank, plywood, broken lath, stone, concrete, brick, tile, gypsum board, foam block, foam corner, PVC pipe |
 | Random shapes | one to four joined random bodies |
 
-![Training objects](figures/fig3_training_objects.png)
+![Training objects](figures/fig4_training_objects.png)
 
-**Figure 3. All 61 kinds of training objects and three examples of random shapes,** not to scale. The prints are generic and show no real brands.
+**Figure 4. All 61 kinds of training objects and three examples of random shapes,** not to scale. The prints are generic and show no real brands.
 
 **Weight.** The weight of construction material follows from its volume and density. It ranges from about 3 g for small foam pieces to more than 1.5 kg for bricks.
 
 **Random deformation as data augmentation.** No two objects are the same. Every object gets random proportions, a random size and a random bend, twist, taper and up to three dents. Soft materials deform strongly; stone, glass and thick steel hardly at all. Soft objects also give way between the jaws.
 
-![Deformation](figures/fig4_deformation.png)
+![Deformation](figures/fig5_deformation.png)
 
-**Figure 4. Random size and deformation.** Left: the undeformed object. Right: random samples, to the same scale within each row.
+**Figure 5. Random size and deformation.** Left: the undeformed object. Right: random samples, to the same scale within each row.
 
 ## Results
 
-![Learning curve](figures/fig5_learning.png)
+![Learning curve](figures/fig6_learning.png)
 
-**Figure 5. Learning curve** on 150 test piles per set that were not used for learning. (a) Success of the policy; the bands show one standard error. (b) Mean squared error of the predicted value (Brier score); lower is better. The first point is the state before learning.
+**Figure 6. Learning curve** on 150 test piles per set that were not used for learning. (a) Success of the policy; the bands show one standard error. (b) Mean squared error of the predicted value (Brier score); lower is better. The first point is the state before learning.
 
 **Final test.** The final comparison uses 200 new piles per set that were used for nothing else. The policy picks every object that has an allowed grasp, each time from the untouched pile. Both versions get the same proposals and the same random errors.
 
@@ -114,9 +143,9 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 | Unseen shapes | 85.5 % | 86.5 % | 89.6 % | +3.1 (+1.6 to +4.7) points | 1,635 |
 | **All** | 86.9 % | 87.5 % | **90.6 %** | +3.1 (+2.1 to +4.1) points | 4,027 |
 
-![Results](figures/fig6_results.png)
+![Results](figures/fig7_results.png)
 
-**Figure 6. Final test.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 25 picks are left out. The dashed line is a perfect prediction.
+**Figure 7. Final test.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 25 picks are left out. The dashed line is a perfect prediction.
 
 "Unseen shapes" are ten unusual shapes such as rings, cones, elbows and stars that were never used for learning.
 
@@ -138,9 +167,9 @@ Here learning did **not** improve the success rate. The difference of −1.9 poi
 - The value after learning separates good from risky picks, but it is too confident and should not be read as an exact probability. Of the 3,921 picks with a value of at least 0.8 (mean 1.00), 92.0 % succeeded. Of the 58 picks with a value below 0.2 (mean 0.05), 29.3 % succeeded.
 - Some objects did not improve. Rings (62.8 % after learning, 64.3 % before) and plywood (67.4 % after, 74.4 % before) remain the most difficult; with 129 and 43 picks, these two changes are within the statistical uncertainty.
 
-![Predictions](figures/fig7_predictions.png)
+![Predictions](figures/fig8_predictions.png)
 
-**Figure 7. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
+**Figure 8. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
 
 To recompute the table:
 
@@ -176,8 +205,9 @@ One image takes about 0.18 to 0.19 s on a laptop with an RTX 3050 Ti, everything
 | `score` | value Q, 0 to 1; higher is better, but too confident (see [Results](#results)) |
 | `id` | object the grasp belongs to |
 | `labels` | the object id per pixel that was used (not sorted) |
+| `rejected` | best grasp of every object without an allowed one, with the `reason`; must not be executed. Objects below another one are only listed with `Limits(explain=True)`, because generating grasps for them takes time |
 
-`Limits(min_score=0.8)` returns only grasps with a value of at least 0.8. `Limits` also sets the largest lean, the range of widths and the number of grasps per object.
+`Limits(min_score=0.8)` returns only grasps with a value of at least 0.8. `Limits` also sets the largest lean, the range of widths and the number of grasps generated (`samples`) and returned (`per_object`) per object.
 
 ## Supported grippers
 

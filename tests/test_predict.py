@@ -39,7 +39,8 @@ def test_axes(net):
 
 def test_same_input_same_result(net):
     a, b = run(net)[0], run(net)[0]
-    assert all(np.array_equal(a[k], b[k]) for k in a)
+    assert all(np.array_equal(a[k], b[k]) for k in a if k != "rejected")
+    assert all(np.array_equal(a["rejected"][k], b["rejected"][k]) for k in a["rejected"])
 
 
 def test_depth_only(net):
@@ -58,6 +59,29 @@ def test_empty_scene(net):
 
 def test_jaw_width():
     assert np.allclose(gr.tip_gap(gr.jaw_angle(.06)), .06)
+
+
+def test_every_object_is_reported():
+    from grasp_rl.predictor import REASONS
+    g, _ = run(GraspPredictor(device="cpu", limits=Limits(explain=True)))
+    r = g["rejected"]
+    assert not set(g["id"]) & set(r["id"]) and len(set(r["id"])) == len(r["id"])
+    seen = {int(o) for o in np.unique(g["labels"][g["labels"] >= 0]) if (g["labels"] == o).sum() > 600}
+    assert seen <= set(g["id"].tolist()) | set(r["id"].tolist())
+    assert set(r["reason"]) <= set(REASONS[1:])
+
+
+def test_more_samples():
+    g, _ = run(GraspPredictor(device="cpu", limits=Limits(samples=96)))
+    assert len(np.unique(g["id"])) >= 3 and np.unique(g["id"], return_counts=True)[1].max() <= 3
+
+
+def test_model_and_filter_on_their_own(net):
+    s = np.load(ROOT / "examples/scene_1.npz")
+    a = net.propose(s["depth"].astype(np.float32) / 1000, s["K"], s["T"], s["area"], s["labels"])
+    assert (np.unique(a["id"], return_counts=True)[1] == net.lim.samples).all() and (np.diff(a["score"]) <= 0).all()
+    g = net.remove_collisions(a)
+    assert 3 <= len(np.unique(g["id"])) < len(np.unique(a["id"])) and set(g["id"]) | set(g["rejected"]["id"]) == set(a["id"])
 
 
 @pytest.mark.parametrize("n", [1, 2, 3])

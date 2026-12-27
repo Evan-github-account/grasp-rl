@@ -10,6 +10,7 @@ from . import gripper as gr
 from .model import PolicyNetworks
 
 WEIGHTS = Path(__file__).resolve().parents[1] / "weights/grasp_rl.pt"
+REASONS = ("", "outside the area", "below another object", "contact with something else", "too shallow", "width", "contact while closing", "low score")
 CELL = .004                                     # m, height map resolution the networks were trained with
 
 
@@ -20,7 +21,9 @@ class Limits:
     max_width: float = .125                     # m
     min_engage: float = .014                    # m the finger tips reach below the top of the object
     min_score: float = .02
-    per_object: int = 3
+    samples: int = 48                           # grasps generated per object; the best ones are chosen from them
+    explain: bool = False                       # predict: generate grasps for objects below others too, only to report them in "rejected"
+    per_object: int = 3                         # grasps returned per object, at most
     top_only: bool = True                       # piles: only objects with nothing on top of them, no contact with neighbours
     along: float = 0.                           # m, position error (1 sigma) in x for an additional refinement, e.g. .012; 0 = off, as tested
     across: float = .006                        # m, the same in y
@@ -87,13 +90,37 @@ class GraspPredictor:
                 new.append(first + len(new))
         return labels, new
 
+    # ------------------------------- the two steps on their own: model, collision filter
+    def propose(self, depth, K, T, area, labels=None, unknown=True):
+        """Model only: all generated grasps of every object with their scores, best first, without any check of piles or collisions.
+        Input as in predict. Hand the result to remove_collisions, or to a filter of your own."""
+        depth, K, T = np.asarray(depth, np.float32), np.asarray(K, float).reshape(3, 3), np.asarray(T, float).reshape(3, 4)
+        labels = np.full(depth.shape, -1, np.int16) if labels is None else np.asarray(labels, np.int16)
+        if unknown:
+            labels = self.segment(depth, labels, K, T, area)[0]
+        H, hole, L, x0, y0 = self.height_map(depth, labels, K, T, area)
+        pose, p, own = self.net(H, L, x0, y0, CELL, list(np.unique(L[L >= 0])), self.lim.samples)
+        k = np.argsort(-p, kind="stable")
+        return dict(self._result(pose[k], p[k], own[k]), labels=labels, scene=self._scene(H, hole, L, x0, y0, area))
+
+    def remove_collisions(self, g):
+        """Geometry only, no network: drops the grasps of `propose` that belong to an object below another one, touch something or exceed
+        the limits of the gripper, and keeps the best ones per object. Result as in predict, without the refinement."""
+        m, pose = g["scene"], np.c_[g["pos"], g["rot"], g["width"]]
+        under = np.setdiff1d(np.unique(m["L"][m["L"] >= 0]), np.unique(m["top"][m["top"] >= 0]))
+        k = ~np.isin(g["id"], under)
+        out = self._select(m, pose[k], g["score"][k], g["id"][k], self.lim.per_object, 200)
+        return dict(self._result(*out), labels=g["labels"], rejected=self._rejected(m, pose, g["score"], g["id"], under, np.unique(out[2])))
+
     # ----------------------------------------------------------- prediction
     def predict(self, depth, K, T, area, labels=None, unknown=True):
         """depth [m] (0 = none); K (3, 3); T (3, 4) camera optical frame -> support plane, z up; area (x min, x max, y min, y max) in
         which grasps are wanted; labels: object id per pixel, -1 = none; unknown: also segment what has no label.
 
         Returns dict of arrays, best first: id, pos (TCP), rot (yaw, lean x, lean y), width, score, approach, opening (unit vectors);
-        and "labels", the object ids per pixel that were used."""
+        "labels", the object ids per pixel that were used; and "rejected": the best grasp of every object that has no allowed one, with
+        the "reason" (one of REASONS). They show why an object is left out and must not be executed. Objects below another one are only
+        listed there with Limits.explain."""
         depth, K, T = np.asarray(depth, np.float32), np.asarray(K, float).reshape(3, 3), np.asarray(T, float).reshape(3, 4)
         labels = np.full(depth.shape, -1, np.int16) if labels is None else np.asarray(labels, np.int16)
         if unknown:
@@ -101,13 +128,31 @@ class GraspPredictor:
         H, hole, L, x0, y0 = self.height_map(depth, labels, K, T, area)
         m = self._scene(H, hole, L, x0, y0, area)
         ids = np.unique(m["top"][m["top"] >= 0])
-        pose, p, own = self.net(H, L, x0, y0, CELL, list(ids))
+        pose, p, own = self.net(H, L, x0, y0, CELL, list(ids), self.lim.samples)
+        under = np.setdiff1d(np.unique(L[L >= 0]), ids)              # generated as well, only to report them
+        raw = pose, p, own
+        if self.lim.explain:
+            raw = [np.concatenate(v) for v in zip(raw, self.net(H, L, x0, y0, CELL, list(under), self.lim.samples))]
         out = self._select(m, pose, p, own, 8 if self.lim.along > 0 else self.lim.per_object, 120)
         if self.lim.along > 0 and len(out[1]):
             out = self._refine(m, *out)
         pose, p, own = out
+        return dict(self._result(pose, p, own), labels=labels, rejected=self._rejected(m, *raw, under, np.unique(own)))
+
+    @staticmethod
+    def _result(pose, p, own):
         R = gr.tool_axes(pose[:, 3:6])
-        return dict(id=own, pos=pose[:, :3], rot=pose[:, 3:6], width=pose[:, 6], score=p, approach=R[:, :, 0], opening=R[:, :, 1], labels=labels)
+        return dict(id=own, pos=pose[:, :3], rot=pose[:, 3:6], width=pose[:, 6], score=p, approach=R[:, :, 0], opening=R[:, :, 1])
+
+    def _rejected(self, m, pose, p, own, under, done):
+        """Best grasp of every object without an allowed one, and the check it failed."""
+        k = ~np.isin(own, done)
+        pose, p, own = pose[k], p[k], own[k]
+        pose, code = self._check(m, pose, p, own)
+        code[(code != 1) & np.isin(own, under)] = 2
+        best = [n[np.lexsort((-p[n], code[n] == 1))[0]] for o in np.unique(own) for n in [np.flatnonzero(own == o)]]       # inside the area if possible
+        best = np.array(best, int)[np.argsort(-p[best])] if best else np.zeros(0, int)
+        return dict(self._result(pose[best], p[best], own[best]), reason=np.array(REASONS)[code[best]])
 
     def _scene(self, H, hole, L, x0, y0, area):
         full, C, own, top = L, H, None, cv2.morphologyEx(L, cv2.MORPH_CLOSE, np.ones((3, 3)))[::2, ::2]
@@ -129,33 +174,44 @@ class GraspPredictor:
         there = np.where(inside, maps[kind[None], v.clip(0, C.shape[0] - 1), u.clip(0, C.shape[1] - 1)], np.where(kind == 0, .3, 0.)[None])
         return np.maximum(.003 - (z[:, None] + P[..., 2] - there).min(1), 0)
 
-    def _select(self, m, pose, p, own, per_object, most):
-        """Drops grasps outside the limits or with contact, keeps the best ones."""
+    def _check(self, m, pose, p, own):
+        """Poses, lifted a little where they would touch the ground, and for each the check it fails (index of REASONS, 0 = allowed)."""
         c, H, x0, y0, a = self.lim, m["H"], m["x0"], m["y0"], m["area"]
-        lean = np.hypot(pose[:, 4], pose[:, 5])
+        pose, lean, code = pose.copy(), np.hypot(pose[:, 4], pose[:, 5]), np.zeros(len(pose), int)
         i, j = np.floor((pose[:, 0] - x0) / CELL + 1e-6).astype(int), np.floor((pose[:, 1] - y0) / CELL + 1e-6).astype(int)
-        k = (pose[:, 0] >= a[0]) & (pose[:, 0] <= a[1]) & (pose[:, 1] > a[2]) & (pose[:, 1] < a[3]) & (lean <= np.radians(c.max_lean) + 1e-6) \
-            & (p > c.min_score) & (i >= 0) & (j >= 0) & (i < H.shape[1]) & (j < H.shape[0])
-        pose, p, own, lean, i, j = pose[k].copy(), p[k], own[k], lean[k], i[k], j[k]
-        none = np.zeros((0, 7)), np.zeros(0), np.zeros(0, int)
-        if not len(p):
-            return none
-        z, rot, width = np.maximum(pose[:, 2], gr.Z_MIN + .017 * np.sin(lean)), pose[:, 3:6], pose[:, 6]
+        code[p <= c.min_score] = 7
+        code[(pose[:, 0] < a[0]) | (pose[:, 0] > a[1]) | (pose[:, 1] <= a[2]) | (pose[:, 1] >= a[3]) | (i < 0) | (j < 0) | (i >= H.shape[1]) | (j >= H.shape[0])] = 1
+        k = np.flatnonzero((code == 0) & (lean <= np.radians(c.max_lean) + 1e-6))
+        code[(code == 0) & (lean > np.radians(c.max_lean) + 1e-6)] = 7
+        if not len(k):
+            return pose, code
+        i, j, own, lean = i[k], j[k], own[k], lean[k]
+        z, rot, width = np.maximum(pose[k, 2], gr.Z_MIN + .017 * np.sin(lean)), pose[k, 3:6], pose[k, 6]
         if self.gpu:
             touch = fast.Contact(m["C"], m["own"], x0, y0, CELL, self.net.dev)
             up = touch.missing(z, rot, i, j)
         else:
             up = self._missing(m["C"], z, rot, i, j)
-        z = z + up
-        ok = (up < .012) & (m["T"][j // 2, i // 2] - z > c.min_engage) & (width < c.max_width) & (width >= c.min_width)
-        pose[:, 2] = z
+        z = z + up                                                  # a little too low: grasp higher
+        bad = np.where(up >= .012, 3, np.where(m["T"][j // 2, i // 2] - z <= c.min_engage, 4, np.where((width >= c.max_width) | (width < c.min_width), 5, 0)))
+        pose[k, 2] = z
         if m["own"] is not None:
-            n = np.flatnonzero(ok)
-            g = pose[n, :3], rot[n], width[n], own[n]
-            ok[n[touch.closing_hits(*g) if self.gpu else checks.closing_hits(m["C"], m["own"], x0, y0, CELL, *g)]] = False
+            n = np.flatnonzero(bad == 0)
+            g = pose[k[n], :3], rot[n], width[n], own[n]
+            bad[n[touch.closing_hits(*g) if self.gpu else checks.closing_hits(m["C"], m["own"], x0, y0, CELL, *g)]] = 6
+        code[k] = bad
+        return pose, code
+
+    def _select(self, m, pose, p, own, per_object, most):
+        """Drops grasps outside the limits or with contact, keeps the best ones."""
+        c, none = self.lim, (np.zeros((0, 7)), np.zeros(0), np.zeros(0, int))
+        if not len(p):
+            return none
+        pose, code = self._check(m, pose, p, own)
+        ok = code == 0
         p = p * ok
         keep, count, near = [], {}, np.zeros(len(p), int)
-        for n in np.argsort(-p):
+        for n in np.argsort(-p, kind="stable"):                     # equal values: always the same order
             if p[n] <= c.min_score or len(keep) >= most:
                 break
             if near[n] >= 2 or count.get(own[n], 0) >= per_object:
