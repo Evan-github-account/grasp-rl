@@ -14,6 +14,7 @@
 - New option `GraspPredictor(tool=...)` for other grippers. `Limits.top_only` is gone; use `removal=None`. The reason for a grasp that leans too far is now "lean" instead of "low score".
 - About 20 % faster on a GPU: nothing is computed twice during the denoising steps and the checks. The grasps are the same up to rounding.
 - Removed the scripts that drew the figures.
+- Installs Pick Filter 1.1.1. The results for the gripper are the same.
 
 ## 1.0.0
 
