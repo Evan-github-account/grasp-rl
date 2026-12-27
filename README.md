@@ -275,7 +275,7 @@ Run the tests with `pip install -e ".[dev]"` and `python -m pytest`. See [CONTRI
 - The camera must look down on a flat surface, and approach directions are limited to 30° from vertical.
 - The stacking network misses about one in six objects that lie below another one.
 - Always check reachability and collisions with your own robot before executing a grasp.
-- The simulator and the training code are not included.
+- The learning code is not included, because it needs the simulator that tries the grasps. To train networks with your own labelled images, use [Grasp Diffusion](https://github.com/Evan-github-account/grasp-diffusion#training), which has the same inputs and outputs.
 
 ## License
 

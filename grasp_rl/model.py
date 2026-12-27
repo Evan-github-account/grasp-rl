@@ -92,8 +92,6 @@ class Generator(nn.Module):
             x = e(x)
         return x
 
-    half = False                                                    # half precision while sampling on a graphics card
-
     def level(self, t):
         """Features of the noise level, (B, 1, d)."""
         e = t[:, None] * (torch.exp(torch.arange(16, device=t.device) * -.5) * 1000)
@@ -109,20 +107,15 @@ class Generator(nn.Module):
 
     @torch.no_grad()
     def sample(self, pts, n=SAMPLES, steps=SAMPLE_STEPS, rng=None):
-        half = torch.autocast(pts.device.type, torch.float16, enabled=self.half and pts.is_cuda)
-        with half:
-            mem = self.tokens(pts)
-            memory = [b.memory(mem) for b in self.dec]
+        mem = self.tokens(pts)
+        memory = [b.memory(mem) for b in self.dec]
         g = torch.randn(len(pts), n, 8, device=pts.device, generator=rng)
         ts = torch.linspace(1, 0, steps + 1, device=pts.device)
         for a, b in zip(ts[:-1], ts[1:]):
-            with half:
-                h = self.level(a[None])
-                x = self.inp(g)
-                for block, m in zip(self.dec, memory):
-                    x = block.step(x, m, block.mod(h).chunk(6, -1))
-                x0 = self.out(x)
-            x0 = x0.float().clamp(-6, 6)
+            h, x = self.level(a[None]), self.inp(g)
+            for block, m in zip(self.dec, memory):
+                x = block.step(x, m, block.mod(h).chunk(6, -1))
+            x0 = self.out(x).clamp(-6, 6)
             A, B = alpha_bar(a), alpha_bar(b)
             eps = (g - A.sqrt() * x0) / (1 - A).sqrt()
             g = B.sqrt() * x0 + (1 - B).sqrt() * eps if b > 0 else x0
