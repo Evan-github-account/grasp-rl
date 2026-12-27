@@ -6,7 +6,7 @@
 | Networks | Proposal network (2.96 M parameters, fixed), value network (0.49 M parameters, learned by reinforcement) |
 | File | `weights/grasp_rl.pt`, 13.8 MB |
 | SHA-256 | `fc3858f15c850a94a27e758e8693fd043c3a6af88325d76a36ea1ec848b9fe27` |
-| Stacking network | `weights/stacking.pt`, 0.12 M parameters, 0.5 MB; finds objects below others, see the [README](README.md#collision-and-stacking-removal) |
+| Stacking network | in the package [Pick Filter](https://github.com/Evan-github-account/pick-filter), 0.12 M parameters; finds objects below others |
 | Licence | Apache-2.0 |
 
 ## Intended use
@@ -47,6 +47,6 @@ Objects below others, 300 new simulated piles: the stacking network finds 420 of
 ## Limitations
 
 - Not tested on a real robot or with real depth images.
-- Valid for the gripper geometry described in `grasp_rl/gripper.py`.
+- Valid for the gripper geometry described in `pick_filter.AngularGripper`.
 - The values are too confident: picks with a value of at least 0.8 succeeded in 92.0 % of the cases in simulation. They say nothing certain about a real robot.
 - Rings and thin, flat pieces such as plywood have the lowest success.

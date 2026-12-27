@@ -54,6 +54,20 @@ class Block(nn.Module):
         x = x + (1 + g1) * self.att(y, mem, mem, need_weights=False)[0]
         return x + (1 + g2) * self.mlp(self.n2(x) * (1 + k2) + s2)
 
+    def memory(self, mem):
+        """Keys and values of the tokens; they stay the same in all denoising steps."""
+        d, w, b = mem.shape[-1], self.att.in_proj_weight, self.att.in_proj_bias
+        k, v = F.linear(mem, w[d:], b[d:]).chunk(2, -1)
+        return [a.unflatten(-1, (self.att.num_heads, -1)).transpose(1, 2) for a in (k, v)]
+
+    def step(self, x, memory, mod):
+        """Same as forward, with the results of `memory` and of `mod`."""
+        s1, k1, g1, s2, k2, g2 = mod
+        d, w, b = x.shape[-1], self.att.in_proj_weight, self.att.in_proj_bias
+        q = F.linear(self.n1(x) * (1 + k1) + s1, w[:d], b[:d]).unflatten(-1, (self.att.num_heads, -1)).transpose(1, 2)
+        x = x + (1 + g1) * self.att.out_proj(F.scaled_dot_product_attention(q, *memory).transpose(1, 2).flatten(2))
+        return x + (1 + g2) * self.mlp(self.n2(x) * (1 + k2) + s2)
+
 
 class Generator(nn.Module):
     def __init__(self, d=160, enc=3, dec=5):
@@ -78,11 +92,16 @@ class Generator(nn.Module):
             x = e(x)
         return x
 
+    half = False                                                    # half precision while sampling on a graphics card
+
+    def level(self, t):
+        """Features of the noise level, (B, 1, d)."""
+        e = t[:, None] * (torch.exp(torch.arange(16, device=t.device) * -.5) * 1000)
+        return self.time(torch.cat([torch.sin(e), torch.cos(e)], -1))[:, None]
+
     def forward(self, g, t, mem):
         """Noisy grasps g (B, n, 8) at the times t (B,) in 0 .. 1 -> the clean grasps."""
-        f = torch.exp(torch.arange(16, device=g.device) * -.5) * 1000
-        e = t[:, None] * f
-        h = self.time(torch.cat([torch.sin(e), torch.cos(e)], -1))[:, None]
+        h = self.level(t)
         x = self.inp(g)
         for b in self.dec:
             x = b(x, mem, h)
@@ -90,11 +109,20 @@ class Generator(nn.Module):
 
     @torch.no_grad()
     def sample(self, pts, n=SAMPLES, steps=SAMPLE_STEPS, rng=None):
-        mem = self.tokens(pts)
+        half = torch.autocast(pts.device.type, torch.float16, enabled=self.half and pts.is_cuda)
+        with half:
+            mem = self.tokens(pts)
+            memory = [b.memory(mem) for b in self.dec]
         g = torch.randn(len(pts), n, 8, device=pts.device, generator=rng)
         ts = torch.linspace(1, 0, steps + 1, device=pts.device)
         for a, b in zip(ts[:-1], ts[1:]):
-            x0 = self(g, a.expand(len(pts)), mem).clamp(-6, 6)
+            with half:
+                h = self.level(a[None])
+                x = self.inp(g)
+                for block, m in zip(self.dec, memory):
+                    x = block.step(x, m, block.mod(h).chunk(6, -1))
+                x0 = self.out(x)
+            x0 = x0.float().clamp(-6, 6)
             A, B = alpha_bar(a), alpha_bar(b)
             eps = (g - A.sqrt() * x0) / (1 - A).sqrt()
             g = B.sqrt() * x0 + (1 - B).sqrt() * eps if b > 0 else x0

@@ -41,14 +41,6 @@ def main():
         k = [[x["result"] == "ok" for x in r if x["weights"] == w and n in ("", x["group"])] for w in ("before", "after")]
         print(f"  {n or 'all':<13} " + "  /  ".join(f"{sum(v)} of {len(v)} ({100 * sum(v) / len(v):.1f} %)" for v in k))
 
-    r = list(csv.DictReader(open(Path(__file__).resolve().parents[1] / "results/stacking_test.csv")))
-    print("\nobjects below another one, found by geometry / model (true: carries more than 20 % of the weight of another object)")
-    for n in ("household", "construction", "unseen", "all"):
-        k = [x for x in r if n in (x["objects"], "all")]
-        y = np.array([float(x["carried_share_of_weight"]) > .2 for x in k])
-        p = [np.array([x[m] == "1" for x in k]) for m in ("geometry_below", "model_below")]
-        print(f"  {n:<13} found " + " / ".join(f"{(q & y).sum()} of {y.sum()}" for q in p) + "   false alarms " + " / ".join(f"{(q & ~y).sum()} of {(~y).sum()}" for q in p))
-
 
 if __name__ == "__main__":
     main()

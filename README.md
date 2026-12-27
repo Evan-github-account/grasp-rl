@@ -24,7 +24,7 @@ Requires Python 3.9 or newer. For a GPU, first install the matching build of [Py
 pip install -e .
 ```
 
-The weights are included in `weights/`.
+This also installs [Pick Filter](https://github.com/Evan-github-account/pick-filter) from GitHub, so [git](https://git-scm.com) is needed. The weights are included in `weights/`.
 
 ## Quick start
 
@@ -79,7 +79,7 @@ The value network starts from weights that were trained on geometric grasp label
 
 ## Collision and stacking removal
 
-The networks propose and rate grasps for **every** object, including objects that lie under others. Whether a grasp can be executed is decided by a separate step. It combines geometric tests with a small network that finds objects below others, and it can be changed or switched off without touching the grasp networks.
+The networks propose and rate grasps for **every** object, including objects that lie under others. Whether a grasp can be executed is decided by a separate step, so that a pick does not disturb the pile. It is the package [Pick Filter](https://github.com/Evan-github-account/pick-filter), which is installed together with this one and can also be used without it. It combines geometric tests with a small network that finds objects below others, and it can be changed or switched off without touching the grasp networks.
 
 ![Removal](figures/fig3_removal.png)
 
@@ -114,7 +114,7 @@ net = GraspPredictor(removal="geometry")     # heights beside the outline are co
 net = GraspPredictor(removal=None)           # no stacking and contact tests; only area, lean, width, depth, score and duplicates
 ```
 
-The contact tests (steps 3 and 5) are geometric in both methods. With `None`, a returned grasp may collide with other objects or belong to an object below another one, so use it only with a check of your own. On the command line: `python predict.py examples/scene_1.npz --removal geometry`.
+The contact tests (steps 3 and 5) are geometric in both methods. If the network cannot be loaded, a warning is given and `"geometry"` is used. With `None`, a returned grasp may collide with other objects or belong to an object below another one, so use it only with a check of your own. On the command line: `python predict.py examples/scene_1.npz --removal geometry`.
 
 ![Stacking network](figures/fig4_stacking_network.png)
 
@@ -129,7 +129,18 @@ The network has 0.12 M parameters. It was trained on 27,867 objects in 2,750 sim
 | Unusual shapes | 93 of 143 | 113 of 143 | 42 of 905 | 42 of 905 |
 | **All** | **334 of 502 (67 %)** | **420 of 502 (84 %)** | **172 of 2,621 (6.6 %)** | **156 of 2,621 (6.0 %)** |
 
-The model misses half as many objects. It still misses about one in six, because one view from above does not always show what lies on what. In 180 further piles, objects kept by either method were picked equally often (88 %); the better detection did not change the success rate measurably. 
+The model misses half as many objects. It still misses about one in six, because one view from above does not always show what lies on what.
+
+**Does the pile stay in place?** In 180 further simulated piles, the best grasp of every object was executed from the untouched pile, with position errors:
+
+| | No removal | Geometry | Model |
+|---|---|---|---|
+| Another object moved by more than 5 cm | 26.7 % | 14.3 % | 13.0 % |
+| Another object taken along | 2.8 % | 0 % | 0 % |
+| Successful picks | 82.3 % | 89.0 % | 89.3 % |
+| Objects with a grasp left | 1,671 | 1,206 | 1,176 |
+
+The success rate of the two methods is not measurably different. The grasps came from the networks of [Grasp Diffusion](https://github.com/Evan-github-account/grasp-diffusion); details and data are in the repository of Pick Filter.
 
 ## Training objects
 
@@ -206,13 +217,13 @@ python scripts/evaluate.py
 
 ## Speed
 
-With a GPU, the networks, the height map, the search for raised areas and the contact checks run on it. Only small steps remain on the CPU, such as finding connected regions. Without a GPU everything runs on the CPU. The stacking network adds about 6 ms per image on the GPU and 15 ms on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
+With a GPU, the networks and most of the geometry run on it. Small steps remain on the CPU because they are faster there, such as the median filter and connected regions. Without a GPU everything runs on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
 
-One image takes about 0.18 to 0.19 s on a laptop with an RTX 3050 Ti, everything included, measured on the three example scenes while other programs were running.
+One image takes about 0.12 s on a laptop with an RTX 3050 Ti, everything included, measured on the three example scenes. The stacking network needs about 6 ms of that.
 
 ## Interface
 
-`GraspPredictor(weights, device, limits, removal="model").predict(depth, K, T, area, labels=None, unknown=True)`
+`GraspPredictor(weights, device, limits, removal="model", tool=None).predict(depth, K, T, area, labels=None, unknown=True)`
 
 | Input | Meaning |
 |---|---|
@@ -238,12 +249,12 @@ One image takes about 0.18 to 0.19 s on a laptop with an RTX 3050 Ti, everything
 
 ## Supported grippers
 
-The model was trained and tested in simulation with an **angular gripper**: two jaws that swing about fixed shafts, with a maximum opening of about 17 cm. A **parallel gripper** can use the same output format, but this has not been tested. The learned values depend on the shape and motion of the gripper, so another gripper needs new learning. The geometry is defined in `grasp_rl/gripper.py`.
+The model was trained and tested in simulation with an **angular gripper**: two jaws that swing about fixed shafts, with a maximum opening of about 17 cm. A **parallel gripper** can use the same output format, but this has not been tested. The learned values depend on the shape and motion of the gripper, so another gripper needs new learning. The contact checks use `pick_filter.AngularGripper`; for another shape use `GraspPredictor(tool=...)`, for example with `pick_filter.ParallelGripper`.
 
 ## Repository
 
 ```
-grasp_rl/          networks, prediction, collision and stacking removal (checks.py, stacking.py; on the GPU: fast.py), gripper geometry, drawing
+grasp_rl/          networks, prediction, drawing (collision and stacking removal: package pick-filter)
 weights/           learned weights
 examples/          three simulated scenes that were not used for learning
 results/           learning curve and outcome of every pick of the final test

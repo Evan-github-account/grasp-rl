@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from grasp_rl import GraspPredictor, Limits
-from grasp_rl import gripper as gr
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,12 +56,8 @@ def test_empty_scene(net):
     assert len(net.predict(np.zeros(s["depth"].shape), s["K"], s["T"], s["area"])["score"]) == 0
 
 
-def test_jaw_width():
-    assert np.allclose(gr.tip_gap(gr.jaw_angle(.06)), .06)
-
-
 def test_every_object_is_reported():
-    from grasp_rl.predictor import REASONS
+    from pick_filter import REASONS
     g, _ = run(GraspPredictor(device="cpu", limits=Limits(explain=True)))
     r = g["rejected"]
     assert not set(g["id"]) & set(r["id"]) and len(set(r["id"])) == len(r["id"])
@@ -84,17 +79,6 @@ def test_model_and_filter_on_their_own(net):
     assert 3 <= len(np.unique(g["id"])) < len(np.unique(a["id"])) and set(g["id"]) | set(g["rejected"]["id"]) == set(a["id"])
 
 
-@pytest.mark.parametrize("n", [1, 2, 3])
-def test_gpu_geometry_gives_the_same(net, n):
-    """The torch version of the geometry (used with a GPU, here on the CPU) against the numpy version."""
-    a, _ = run(net, n, labels=n != 2)
-    other = GraspPredictor(device="cpu")
-    other.gpu = True
-    b, _ = run(other, n, labels=n != 2)
-    assert np.array_equal(a["labels"], b["labels"]) and np.array_equal(a["id"], b["id"])
-    assert all(np.allclose(a[k], b[k], atol=1e-5) for k in ("pos", "rot", "width", "score"))
-
-
 def test_removal_can_be_chosen(net):
     geometry, _ = run(net)
     model, _ = run(GraspPredictor(device="cpu", removal="model"))
@@ -111,3 +95,18 @@ def test_removal_of_proposals(net):
     a = net.propose(s["depth"].astype(np.float32) / 1000, s["K"], s["T"], s["area"], s["labels"])
     n = {m: len(np.unique(net.remove_collisions(a, m)["id"])) for m in ("geometry", "model", None)}
     assert 3 <= min(n.values()) and n[None] >= max(n["geometry"], n["model"])
+
+
+def test_geometry_if_the_stacking_network_is_missing(monkeypatch, tmp_path):
+    from pick_filter import stacking
+    monkeypatch.setattr(stacking, "WEIGHTS", tmp_path / "missing.pt")
+    with pytest.warns(UserWarning, match="using removal=\"geometry\""):
+        a, _ = run(GraspPredictor(device="cpu"))
+    b, _ = run(GraspPredictor(device="cpu", removal="geometry"))
+    assert np.array_equal(a["id"], b["id"]) and np.array_equal(a["pos"], b["pos"])
+
+
+def test_other_gripper():
+    from pick_filter import ParallelGripper
+    g, _ = run(GraspPredictor(device="cpu", tool=ParallelGripper(opening=.10)))
+    assert len(g["score"]) and g["width"].max() < .10
