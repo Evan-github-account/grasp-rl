@@ -19,11 +19,12 @@ def main():
     ap.add_argument("scene", help=".npz with depth [mm], K, T, area and optionally labels, rgb")
     ap.add_argument("--depth-only", action="store_true")
     ap.add_argument("--device", choices=["cuda", "cpu"])
+    ap.add_argument("--removal", choices=["model", "geometry", "none"], default="model", help="how grasps blocked by a pile are removed")
     ap.add_argument("--out", default="result.png")
     a = ap.parse_args()
     s = np.load(a.scene)
     depth = s["depth"].astype(np.float32) / 1000
-    net = GraspPredictor(device=a.device)
+    net = GraspPredictor(device=a.device, removal=None if a.removal == "none" else a.removal)
     start = time.time()
     g = net.predict(depth, s["K"], s["T"], s["area"], None if a.depth_only or "labels" not in s else s["labels"])
     print(f"{len(g['score'])} grasps on {len(np.unique(g['id']))} objects, {1000 * (time.time() - start):.0f} ms on {net.net.dev} (first call)")

@@ -65,7 +65,7 @@ The arguments and results are described in [Interface](#interface).
 
 **Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. It is not changed by the reinforcement learning, so the policy can only be as good as its proposals. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too.
 
-**Removal.** A separate algorithm without a network decides which actions are allowed; see [below](#collision-and-stacking-removal).
+**Removal.** A separate step decides which actions are allowed; see [below](#collision-and-stacking-removal).
 
 **Learning.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
 
@@ -79,7 +79,7 @@ The value network starts from weights that were trained on geometric grasp label
 
 ## Collision and stacking removal
 
-The networks propose and rate grasps for **every** object, including objects that lie under others. Whether a grasp can be executed is decided by a separate algorithm. It uses only geometry: nothing in it is learned, and it can be adjusted or replaced without touching the weights.
+The networks propose and rate grasps for **every** object, including objects that lie under others. Whether a grasp can be executed is decided by a separate step. It combines geometric tests with a small network that finds objects below others, and it can be changed or switched off without touching the grasp networks.
 
 ![Removal](figures/fig3_removal.png)
 
@@ -90,7 +90,7 @@ The networks propose and rate grasps for **every** object, including objects tha
 | Step | Test | Grasp is removed when |
 |---|---|---|
 | 1. Hidden areas | Cells the camera cannot see get the height of the highest cell beside them | never; this makes the next steps careful |
-| 2. Stacking | Compare the height on both sides of the visible outline of an object | something else is more than 1 cm higher along more than 12 % of the outline: the object lies below it |
+| 2. Stacking | A small network looks at the heights and outlines around each object. The geometric alternative compares the heights on both sides of its outline | the object lies below another one; geometric: something else is more than 1 cm higher along more than 12 % of the outline |
 | 3. Open gripper | Place the fingers and the housing at the grasp and compare them with the height map | the gripper would have to be raised by 12 mm or more to stay clear |
 | 4. Limits | Finger tips below the top of the object, opening, lean, score | less than 14 mm deep, an opening outside 20 to 125 mm, a lean over 30°, or a score of 0.02 or less |
 | 5. Closing | Follow the finger tips from open to closed | a finger would sweep into another object |
@@ -100,11 +100,36 @@ The two parts can be used on their own:
 
 ```python
 proposals = net.propose(depth, K, T, area, labels)     # networks only: every object, every grasp
-grasps = net.remove_collisions(proposals)              # geometry only
+grasps = net.remove_collisions(proposals)              # without the grasp networks
 print(grasps["rejected"]["id"], grasps["rejected"]["reason"])
 ```
 
 `predict` runs both.
+
+**Choosing the method.** `GraspPredictor` has an option for this step:
+
+```python
+net = GraspPredictor(removal="model")        # default: a small network finds objects below others
+net = GraspPredictor(removal="geometry")     # heights beside the outline are compared instead
+net = GraspPredictor(removal=None)           # no stacking and contact tests; only area, lean, width, depth, score and duplicates
+```
+
+The contact tests (steps 3 and 5) are geometric in both methods. With `None`, a returned grasp may collide with other objects or belong to an object below another one, so use it only with a check of your own. On the command line: `python predict.py examples/scene_1.npz --removal geometry`.
+
+![Stacking network](figures/fig4_stacking_network.png)
+
+**Figure 4. Stacking network.** Input: five maps around each object, namely its height relative to the object and above the ground, the outline of the object, the outlines of the others, and cells without depth (three are shown). Every solid is a feature map with its number of channels and its size. Right: two objects of an example scene (blue) with their neighbours (orange).
+
+The network has 0.12 M parameters. It was trained on 27,867 objects in 2,750 simulated piles. The contact forces in the simulator gave the labels: an object lies below another one if it carries more than 20 % of the other's weight. The test uses 300 new piles, and the unusual shapes in it were never used for training:
+
+| Objects | Found by geometry | Found by the model | False alarms, geometry | False alarms, model |
+|---|---|---|---|---|
+| Household and packaging | 93 of 147 | 116 of 147 | 89 of 938 | 77 of 938 |
+| Construction and demolition | 148 of 212 | 191 of 212 | 41 of 778 | 37 of 778 |
+| Unusual shapes | 93 of 143 | 113 of 143 | 42 of 905 | 42 of 905 |
+| **All** | **334 of 502 (67 %)** | **420 of 502 (84 %)** | **172 of 2,621 (6.6 %)** | **156 of 2,621 (6.0 %)** |
+
+The model misses half as many objects. It still misses about one in six, because one view from above does not always show what lies on what. In 180 further piles, objects kept by either method were picked equally often (88 %); the better detection did not change the success rate measurably. 
 
 ## Training objects
 
@@ -116,23 +141,25 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 | Construction and demolition (12 kinds) | timber beam, plank, plywood, broken lath, stone, concrete, brick, tile, gypsum board, foam block, foam corner, PVC pipe |
 | Random shapes | one to four joined random bodies |
 
-![Training objects](figures/fig4_training_objects.png)
+![Training objects](figures/fig5_training_objects.png)
 
-**Figure 4. All 61 kinds of training objects and three examples of random shapes,** not to scale. The prints are generic and show no real brands.
+**Figure 5. All 61 kinds of training objects and three examples of random shapes,** not to scale. The prints are generic and show no real brands.
 
 **Weight.** The weight of construction material follows from its volume and density. It ranges from about 3 g for small foam pieces to more than 1.5 kg for bricks.
 
 **Random deformation as data augmentation.** No two objects are the same. Every object gets random proportions, a random size and a random bend, twist, taper and up to three dents. Soft materials deform strongly; stone, glass and thick steel hardly at all. Soft objects also give way between the jaws.
 
-![Deformation](figures/fig5_deformation.png)
+![Deformation](figures/fig6_deformation.png)
 
-**Figure 5. Random size and deformation.** Left: the undeformed object. Right: random samples, to the same scale within each row.
+**Figure 6. Random size and deformation.** Left: the undeformed object. Right: random samples, to the same scale within each row.
 
 ## Results
 
-![Learning curve](figures/fig6_learning.png)
+The learning and all picking tests used `removal="geometry"`; Figure 9 shows the default, `removal="model"`.
 
-**Figure 6. Learning curve** on 150 test piles per set that were not used for learning. (a) Success of the policy; the bands show one standard error. (b) Mean squared error of the predicted value (Brier score); lower is better. The first point is the state before learning.
+![Learning curve](figures/fig7_learning.png)
+
+**Figure 7. Learning curve** on 150 test piles per set that were not used for learning. (a) Success of the policy; the bands show one standard error. (b) Mean squared error of the predicted value (Brier score); lower is better. The first point is the state before learning.
 
 **Final test.** The final comparison uses 200 new piles per set that were used for nothing else. The policy picks every object that has an allowed grasp, each time from the untouched pile. Both versions get the same proposals and the same random errors.
 
@@ -143,9 +170,9 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 | Unseen shapes | 85.5 % | 86.5 % | 89.6 % | +3.1 (+1.6 to +4.7) points | 1,635 |
 | **All** | 86.9 % | 87.5 % | **90.6 %** | +3.1 (+2.1 to +4.1) points | 4,027 |
 
-![Results](figures/fig7_results.png)
+![Results](figures/fig8_results.png)
 
-**Figure 7. Final test.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 25 picks are left out. The dashed line is a perfect prediction.
+**Figure 8. Final test.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 25 picks are left out. The dashed line is a perfect prediction.
 
 "Unseen shapes" are ten unusual shapes such as rings, cones, elbows and stars that were never used for learning.
 
@@ -167,9 +194,9 @@ Here learning did **not** improve the success rate. The difference of −1.9 poi
 - The value after learning separates good from risky picks, but it is too confident and should not be read as an exact probability. Of the 3,921 picks with a value of at least 0.8 (mean 1.00), 92.0 % succeeded. Of the 58 picks with a value below 0.2 (mean 0.05), 29.3 % succeeded.
 - Some objects did not improve. Rings (62.8 % after learning, 64.3 % before) and plywood (67.4 % after, 74.4 % before) remain the most difficult; with 129 and 43 picks, these two changes are within the statistical uncertainty.
 
-![Predictions](figures/fig8_predictions.png)
+![Predictions](figures/fig9_predictions.png)
 
-**Figure 8. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
+**Figure 9. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
 
 To recompute the table:
 
@@ -179,13 +206,13 @@ python scripts/evaluate.py
 
 ## Speed
 
-With a GPU, the networks, the height map, the search for raised areas and the contact checks run on it. Only small steps remain on the CPU, such as finding connected regions. Without a GPU everything runs on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
+With a GPU, the networks, the height map, the search for raised areas and the contact checks run on it. Only small steps remain on the CPU, such as finding connected regions. Without a GPU everything runs on the CPU. The stacking network adds about 6 ms per image on the GPU and 15 ms on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
 
 One image takes about 0.18 to 0.19 s on a laptop with an RTX 3050 Ti, everything included, measured on the three example scenes while other programs were running.
 
 ## Interface
 
-`GraspPredictor(weights, device, limits).predict(depth, K, T, area, labels=None, unknown=True)`
+`GraspPredictor(weights, device, limits, removal="model").predict(depth, K, T, area, labels=None, unknown=True)`
 
 | Input | Meaning |
 |---|---|
@@ -216,7 +243,7 @@ The model was trained and tested in simulation with an **angular gripper**: two 
 ## Repository
 
 ```
-grasp_rl/          networks, prediction, collision and stacking removal (checks.py; on the GPU: fast.py), gripper geometry, drawing
+grasp_rl/          networks, prediction, collision and stacking removal (checks.py, stacking.py; on the GPU: fast.py), gripper geometry, drawing
 weights/           learned weights
 examples/          three simulated scenes that were not used for learning
 results/           learning curve and outcome of every pick of the final test
@@ -235,6 +262,7 @@ Run the tests with `pip install -e ".[dev]"` and `python -m pytest`. See [CONTRI
 - Learning used the gripper alone on a resting pile. Its advantage there was not confirmed with a simulated robot arm and a moving conveyor.
 - Only the choice among proposals is learned. If no proposal fits an object, learning cannot help.
 - The camera must look down on a flat surface, and approach directions are limited to 30° from vertical.
+- The stacking network misses about one in six objects that lie below another one.
 - Always check reachability and collisions with your own robot before executing a grasp.
 - The simulator and the training code are not included.
 

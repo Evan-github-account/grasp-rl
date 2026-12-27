@@ -6,6 +6,7 @@
 | Networks | Proposal network (2.96 M parameters, fixed), value network (0.49 M parameters, learned by reinforcement) |
 | File | `weights/grasp_rl.pt`, 13.8 MB |
 | SHA-256 | `fc3858f15c850a94a27e758e8693fd043c3a6af88325d76a36ea1ec848b9fe27` |
+| Stacking network | `weights/stacking.pt`, 0.12 M parameters, 0.5 MB; finds objects below others, see the [README](README.md#collision-and-stacking-removal) |
 | Licence | Apache-2.0 |
 
 ## Intended use
@@ -40,6 +41,8 @@ The proposal network was trained earlier on 34 kinds of household objects, witho
 | **All** | 86.9 % | 87.5 % | **90.6 %** | +3.1 (+2.1 to +4.1) points | 4,027 |
 
 On a moving conveyor with a simulated robot arm: 210 of 228 picks (92.1 %) before and 222 of 246 (90.2 %) after learning. This is no improvement; the difference is within the uncertainty.
+
+Objects below others, 300 new simulated piles: the stacking network finds 420 of 502 with 156 false alarms among 2,621 other objects; the geometric method finds 334 with 172 false alarms. The picking tests above were made with the geometric method.
 
 ## Limitations
 

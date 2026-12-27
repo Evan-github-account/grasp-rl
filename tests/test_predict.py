@@ -93,3 +93,21 @@ def test_gpu_geometry_gives_the_same(net, n):
     b, _ = run(other, n, labels=n != 2)
     assert np.array_equal(a["labels"], b["labels"]) and np.array_equal(a["id"], b["id"])
     assert all(np.allclose(a[k], b[k], atol=1e-5) for k in ("pos", "rot", "width", "score"))
+
+
+def test_removal_can_be_chosen(net):
+    geometry, _ = run(net)
+    model, _ = run(GraspPredictor(device="cpu", removal="model"))
+    none, s = run(GraspPredictor(device="cpu", removal=None))
+    assert len(np.unique(model["id"])) >= 3
+    assert set(geometry["id"]) | set(model["id"]) <= set(none["id"]) and len(set(none["id"])) > len(set(geometry["id"]))
+    assert none["width"].max() < .125 and none["pos"][:, 0].min() >= s["area"][0]            # the limits stay
+    with pytest.raises(ValueError):
+        GraspPredictor(device="cpu", removal="other")
+
+
+def test_removal_of_proposals(net):
+    s = np.load(ROOT / "examples/scene_2.npz")
+    a = net.propose(s["depth"].astype(np.float32) / 1000, s["K"], s["T"], s["area"], s["labels"])
+    n = {m: len(np.unique(net.remove_collisions(a, m)["id"])) for m in ("geometry", "model", None)}
+    assert 3 <= min(n.values()) and n[None] >= max(n["geometry"], n["model"])

@@ -10,6 +10,8 @@ from . import gripper as gr
 from .model import PolicyNetworks
 
 WEIGHTS = Path(__file__).resolve().parents[1] / "weights/grasp_rl.pt"
+STACKING = WEIGHTS.parent / "stacking.pt"
+REMOVAL = ("model", "geometry", None)
 REASONS = ("", "outside the area", "below another object", "contact with something else", "too shallow", "width", "contact while closing", "low score")
 CELL = .004                                     # m, height map resolution the networks were trained with
 
@@ -34,11 +36,31 @@ class Limits:
 class GraspPredictor:
     """Frame of all results: x, y in the support plane, z up from it, metres."""
 
-    def __init__(self, weights=WEIGHTS, device=None, limits=None):
+    def __init__(self, weights=WEIGHTS, device=None, limits=None, removal="model"):
+        """removal: what happens to grasps in a pile that cannot be executed.
+        "model":    objects below others are found by a small network, contact of the gripper by its shape
+        "geometry": objects below others are found by comparing heights, contact as above
+        None:       nothing is removed for stacking or contact; only area, lean, width, depth and score are checked"""
         import torch
         self.net = PolicyNetworks(str(weights), torch.cuda.is_available() if device is None else str(device).startswith("cuda"))
         self.gpu = self.net.dev != "cpu"                            # geometry on the graphics card as well, as far as possible
         self.lim = limits or Limits()
+        self.removal, self.stacking = self._method(removal), None
+
+    @staticmethod
+    def _method(removal):
+        if removal not in REMOVAL:
+            raise ValueError(f"removal must be one of {REMOVAL}, not {removal!r}")
+        return removal
+
+    def _below(self, H, full, hole, removal):
+        """Ids of the objects that another one lies on."""
+        if removal == "geometry":
+            return checks.covered(H, full)
+        if self.stacking is None:
+            from .stacking import Stacking
+            self.stacking = Stacking(STACKING, self.net.dev)
+        return self.stacking(H, full, hole, CELL)
 
     # ---------------------------------------------------------------- input
     def height_map(self, depth, labels, K, T, area):
@@ -101,12 +123,12 @@ class GraspPredictor:
         H, hole, L, x0, y0 = self.height_map(depth, labels, K, T, area)
         pose, p, own = self.net(H, L, x0, y0, CELL, list(np.unique(L[L >= 0])), self.lim.samples)
         k = np.argsort(-p, kind="stable")
-        return dict(self._result(pose[k], p[k], own[k]), labels=labels, scene=self._scene(H, hole, L, x0, y0, area))
+        return dict(self._result(pose[k], p[k], own[k]), labels=labels, scene=(H, hole, L, x0, y0, area))
 
-    def remove_collisions(self, g):
-        """Geometry only, no network: drops the grasps of `propose` that belong to an object below another one, touch something or exceed
-        the limits of the gripper, and keeps the best ones per object. Result as in predict, without the refinement."""
-        m, pose = g["scene"], np.c_[g["pos"], g["rot"], g["width"]]
+    def remove_collisions(self, g, removal="model"):
+        """Drops the grasps of `propose` that belong to an object below another one, touch something or exceed the limits of the gripper,
+        and keeps the best ones per object. removal as in GraspPredictor. Result as in predict, without the refinement."""
+        m, pose = self._scene(*g["scene"], self._method(removal)), np.c_[g["pos"], g["rot"], g["width"]]
         under = np.setdiff1d(np.unique(m["L"][m["L"] >= 0]), np.unique(m["top"][m["top"] >= 0]))
         k = ~np.isin(g["id"], under)
         out = self._select(m, pose[k], g["score"][k], g["id"][k], self.lim.per_object, 200)
@@ -126,7 +148,7 @@ class GraspPredictor:
         if unknown:
             labels = self.segment(depth, labels, K, T, area)[0]
         H, hole, L, x0, y0 = self.height_map(depth, labels, K, T, area)
-        m = self._scene(H, hole, L, x0, y0, area)
+        m = self._scene(H, hole, L, x0, y0, area, self.removal)
         ids = np.unique(m["top"][m["top"] >= 0])
         pose, p, own = self.net(H, L, x0, y0, CELL, list(ids), self.lim.samples)
         under = np.setdiff1d(np.unique(L[L >= 0]), ids)              # generated as well, only to report them
@@ -154,14 +176,14 @@ class GraspPredictor:
         best = np.array(best, int)[np.argsort(-p[best])] if best else np.zeros(0, int)
         return dict(self._result(pose[best], p[best], own[best]), reason=np.array(REASONS)[code[best]])
 
-    def _scene(self, H, hole, L, x0, y0, area):
+    def _scene(self, H, hole, L, x0, y0, area, removal):
         full, C, own, top = L, H, None, cv2.morphologyEx(L, cv2.MORPH_CLOSE, np.ones((3, 3)))[::2, ::2]
-        if self.lim.top_only:
+        if self.lim.top_only and removal:
             full = checks.item_map(H, L)
             C, own = checks.solid(H, full, hole)
-            top = np.where(np.isin(top, checks.covered(H, full)), -1, top)
+            top = np.where(np.isin(top, self._below(H, full, hole, removal)), -1, top)
         T = cv2.dilate(H, np.ones((5, 5)))[::2, ::2]
-        return dict(H=H, L=L, C=C, own=own, top=top, T=T, x0=x0, y0=y0, area=area)
+        return dict(H=H, L=L, C=C, own=own, top=top, T=T, x0=x0, y0=y0, area=area, contact=removal is not None)
 
     @staticmethod
     def _missing(C, z, rot, i, j):
@@ -187,7 +209,9 @@ class GraspPredictor:
             return pose, code
         i, j, own, lean = i[k], j[k], own[k], lean[k]
         z, rot, width = np.maximum(pose[k, 2], gr.Z_MIN + .017 * np.sin(lean)), pose[k, 3:6], pose[k, 6]
-        if self.gpu:
+        if not m["contact"]:
+            up = 0.
+        elif self.gpu:
             touch = fast.Contact(m["C"], m["own"], x0, y0, CELL, self.net.dev)
             up = touch.missing(z, rot, i, j)
         else:
@@ -211,7 +235,7 @@ class GraspPredictor:
         ok = code == 0
         p = p * ok
         keep, count, near = [], {}, np.zeros(len(p), int)
-        for n in np.argsort(-p, kind="stable"):                     # equal values: always the same order
+        for n in np.argsort(-p, kind="stable"):                     # equal scores: always the same order
             if p[n] <= c.min_score or len(keep) >= most:
                 break
             if near[n] >= 2 or count.get(own[n], 0) >= per_object:
