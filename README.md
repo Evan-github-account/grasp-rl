@@ -14,7 +14,7 @@ Grasp quality is often learned from geometric labels, which only approximate wha
 
 ## Contents
 
-[Installation](#installation) · [Quick start](#quick-start) · [Method](#method) · [Training objects](#training-objects) · [Results](#results) · [Interface](#interface) · [Supported grippers](#supported-grippers) · [Repository](#repository) · [Limitations](#limitations) · [License](#license)
+[Installation](#installation) · [Quick start](#quick-start) · [Method](#method) · [Training objects](#training-objects) · [Results](#results) · [Speed](#speed) · [Interface](#interface) · [Supported grippers](#supported-grippers) · [Repository](#repository) · [Limitations](#limitations) · [License](#license)
 
 ## Installation
 
@@ -33,7 +33,7 @@ python predict.py examples/scene_1.npz
 python predict.py examples/scene_1.npz --depth-only
 ```
 
-The first command uses the object outlines stored with the scene. The second finds the objects in the depth image itself. Both print the best grasps and draw them to `result.png`.
+The first command uses the object outlines stored with the scene. The second finds the objects in the depth image itself. Both print the best grasps and draw them to `result.png`. A GPU is used when available; the CPU also works.
 
 ```python
 from grasp_rl import GraspPredictor
@@ -42,6 +42,8 @@ net = GraspPredictor()
 grasps = net.predict(depth, K, T, area, labels)
 print(grasps["pos"][0], grasps["approach"][0], grasps["score"][0])
 ```
+
+The arguments and results are described in [Interface](#interface).
 
 ## Method
 
@@ -61,7 +63,9 @@ print(grasps["pos"][0], grasps["approach"][0], grasps["score"][0])
 
 **Disturbances.** Every simulated pick is executed with a random position error (standard deviation 12 mm along and 6 mm across the conveyor direction, and 6° in yaw). The network therefore learns which grasps still work when the gripper is slightly off.
 
-**Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. It is not changed by the reinforcement learning, so the policy can only be as good as its proposals. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too. Grasps that would touch other objects or exceed the limits of the gripper are removed before the choice.
+**Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. It is not changed by the reinforcement learning, so the policy can only be as good as its proposals. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too.
+
+**Collision and stacking removal.** A separate algorithm without a network decides which actions are allowed. It uses only geometry and is not part of the learning. It leaves out objects that lie below another one, and removes grasps where the open gripper or the closing fingers would touch another object, or that exceed the limits of the gripper.
 
 **Learning.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
 
@@ -182,12 +186,12 @@ The model was trained and tested in simulation with an **angular gripper**: two 
 ## Repository
 
 ```
-grasp_rl/          networks, prediction, contact checks (on the GPU: fast.py), gripper geometry, drawing
+grasp_rl/          networks, prediction, collision and stacking removal (checks.py; on the GPU: fast.py), gripper geometry, drawing
 weights/           learned weights
 examples/          three simulated scenes that were not used for learning
 results/           learning curve and outcome of every pick of the final test
 scripts/           evaluation
-figures/           all figures
+figures/           all figures (PNG)
 tests/             automatic tests
 predict.py         command line example
 MODEL_CARD.md      intended use, training details, evaluation
