@@ -140,7 +140,7 @@ The model misses half as many objects. It still misses about one in six, because
 | Successful picks | 82.3 % | 89.0 % | 89.3 % |
 | Objects with a grasp left | 1,671 | 1,206 | 1,176 |
 
-The success rate of the two methods is not measurably different. The grasps came from the networks of [Grasp Diffusion](https://github.com/Evan-github-account/grasp-diffusion); details and data are in the repository of Pick Filter.
+The success rate of the two methods is not measurably different. The grasps came from the networks of [Grasp Diffusion](https://github.com/Evan-github-account/grasp-diffusion) 1.0.0; details and data are in the repository of Pick Filter.
 
 ## Training objects
 
