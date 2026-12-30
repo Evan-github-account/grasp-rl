@@ -24,7 +24,7 @@ def test_grasps_respect_the_limits(net, n):
     a = s["area"]
     assert len(np.unique(g["id"])) >= 3
     assert (np.diff(g["score"]) <= 0).all() and g["score"].max() <= 1
-    assert np.hypot(g["rot"][:, 1], g["rot"][:, 2]).max() <= np.radians(30) + 1e-6
+    assert np.hypot(g["rot"][:, 1], g["rot"][:, 2]).max() <= np.radians(net.net.max_lean) + 1e-6
     assert g["width"].min() >= .020 and g["width"].max() < .125 and g["pos"][:, 2].min() > 0
     assert (g["pos"][:, 0] >= a[0]).all() and (g["pos"][:, 0] <= a[1]).all()
     assert np.unique(g["id"], return_counts=True)[1].max() <= 3
@@ -110,3 +110,42 @@ def test_other_gripper():
     from pick_filter import ParallelGripper
     g, _ = run(GraspPredictor(device="cpu", tool=ParallelGripper(opening=.10)))
     assert len(g["score"]) and g["width"].max() < .10
+
+
+def test_map_of_the_holes_changes_nothing_until_it_is_trained():
+    import torch
+    from grasp_rl.model import Discriminator, patches, value_of
+    torch.manual_seed(0)
+    old = Discriminator().eval()
+    new = value_of(old.state_dict(), holes=True).eval()
+    assert new.holes and not value_of(old.state_dict()).holes and value_of(new.state_dict()).holes
+    H, L, hole = torch.rand(1, 60, 60) * .1, torch.randint(-1, 3, (1, 60, 60)), torch.rand(1, 60, 60) < .3
+    pose = torch.tensor([[.12, .12, .03, .4, .1, 0., .06], [.02, .20, .02, 2., 0., .2, .09]])
+    a = torch.zeros(2, dtype=torch.long), torch.tensor([0, 1]), pose, 0., 0., .004
+    x, e = patches(H, L, *a, hole)
+    assert x.shape[1] == 4 and torch.equal(x[:, :3], patches(H, L, *a)[0]) and 0 < x[:, 3].mean() < 1
+    with torch.no_grad():
+        assert torch.allclose(old(x[:, :3], e), new(x, e), atol=1e-6) and torch.allclose(new(x[:, :3], e), new(x, e), atol=1e-6)
+        new.net[0][0].weight[:, 3] += .5
+        assert not torch.allclose(old(x[:, :3], e), new(x, e), atol=1e-5)
+
+
+def test_generator_with_holes_gives_the_same_grasps_until_it_is_trained():
+    import torch
+    from grasp_rl.model import Generator, generator_of, item_points
+    torch.manual_seed(0)
+    old = Generator().eval()
+    new = generator_of(old.state_dict(), holes=True).eval()
+    assert new.holes and generator_of(new.state_dict()).holes and not generator_of(old.state_dict()).holes
+    L = -np.ones((60, 60), int)
+    L[20:35, 20:40] = 0
+    H, hole = np.random.default_rng(0).random((60, 60)).astype(np.float32) * .1, np.random.default_rng(1).random((60, 60)) < .3
+    a = [item_points(H, L, 0., 0., .004, np.random.default_rng(0), hole=h)[2] for h in (None, hole)]
+    assert a[0].shape[2] == 4 and a[1].shape[2] == 5 and np.array_equal(a[0], a[1][..., :4]) and 0 < a[1][..., 4].mean() < 1
+    p, g = [torch.tensor(v) for v in a], [torch.Generator().manual_seed(0) for _ in range(4)]
+    base = old.sample(p[0], 8, rng=g[0])
+    for net, q, k in ((old, p[1], 1), (new, p[0], 2), (new, p[1], 3)):
+        assert torch.allclose(base, net.sample(q, 8, rng=g[k]), atol=1e-4)
+    with torch.no_grad():
+        new.place[0].weight[:, 4] += .5
+        assert not torch.allclose(new.tokens(p[0]), new.tokens(p[1]), atol=1e-4)

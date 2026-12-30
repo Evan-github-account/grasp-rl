@@ -15,6 +15,9 @@
 - About 20 % faster on a GPU: nothing is computed twice during the denoising steps and the checks. The grasps are the same up to rounding.
 - Removed the scripts that drew the figures.
 - Installs Pick Filter 1.1.1. The results for the gripper are the same.
+- The code can tell the networks where the camera measured no depth, as happens on clear objects. The published weights do not use this yet; their results stay the same.
+- Weights can store the largest lean they were trained for. The published weights stay at 30°.
+- README: objects and severe damage of the next version, marked as such; new figures of the objects, the damage and the network layers.
 
 ## 1.0.0
 

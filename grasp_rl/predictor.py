@@ -15,7 +15,7 @@ WEIGHTS = Path(__file__).resolve().parents[1] / "weights/grasp_rl.pt"
 
 @dataclass
 class Limits:
-    max_lean: float = 30.                       # deg from straight down, the model knows nothing beyond 30
+    max_lean: float = 45.                       # deg from straight down, the model knows nothing beyond 45
     min_width: float = .020                     # m, thinner spots slip out of the jaws
     max_width: float = .125                     # m
     min_engage: float = .014                    # m the finger tips reach below the top of the object
@@ -43,7 +43,7 @@ class GraspPredictor:
         self.net = PolicyNetworks(str(weights), torch.cuda.is_available() if device is None else str(device).startswith("cuda"))
         self.lim = c = limits or Limits()
         if tool is None:
-            tool = AngularGripper(min_width=c.min_width, max_width=c.max_width, max_lean=c.max_lean, min_engage=c.min_engage)
+            tool = AngularGripper(min_width=c.min_width, max_width=c.max_width, max_lean=min(c.max_lean, self.net.max_lean), min_engage=c.min_engage)
         self.filter = PickFilter(tool, removal, self.net.dev)
 
     # ------------------------------- the two steps on their own: model, collision filter
@@ -51,7 +51,7 @@ class GraspPredictor:
         """Model only: all generated grasps of every object with their scores, best first, without any check of piles or collisions.
         Input as in predict. Hand the result to remove_collisions, or to a filter of your own."""
         s = self.filter.scene(depth, K, T, area, labels, unknown, removal=None)
-        pose, p, own = self.net(s.H, s.L, s.x0, s.y0, CELL, list(np.unique(s.L[s.L >= 0])), self.lim.samples)
+        pose, p, own = self.net(s.H, s.L, s.x0, s.y0, CELL, list(np.unique(s.L[s.L >= 0])), self.lim.samples, s.hole)
         k = np.argsort(-p, kind="stable")
         return dict(self._result(pose[k], p[k], own[k]), labels=s.labels, scene=s)
 
@@ -74,7 +74,7 @@ class GraspPredictor:
         the "reason" (one of REASONS). They show why an object is left out and must not be executed. Objects below another one are only
         listed there with Limits.explain."""
         s = self.filter.scene(depth, K, T, area, labels, unknown)
-        make = lambda ids: self.net(s.H, s.L, s.x0, s.y0, CELL, list(ids), self.lim.samples)
+        make = lambda ids: self.net(s.H, s.L, s.x0, s.y0, CELL, list(ids), self.lim.samples, s.hole)
         pose, p, own = make(s.free)
         raw = pose, p, own
         if self.lim.explain:
@@ -116,7 +116,7 @@ class GraspPredictor:
         def judged(pose, D, own):
             P = pose[None] + D[:, None]
             P[:, :, 2] = np.maximum(P[:, :, 2], GROUND)
-            return P, self.net.judge(s.H, s.L, s.x0, s.y0, CELL, P.reshape(-1, 7), np.tile(own, len(D))).reshape(len(D), -1)
+            return P, self.net.judge(s.H, s.L, s.x0, s.y0, CELL, P.reshape(-1, 7), np.tile(own, len(D)), s.hole).reshape(len(D), -1)
 
         def score(pose, own):
             return w @ judged(pose, E, own)[1] / w.sum()

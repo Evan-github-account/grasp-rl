@@ -24,10 +24,11 @@ def encode(pose, centre):
                         torch.cos(a) * 1.4, torch.sin(a) * 1.4, pose[..., 4] / .25, pose[..., 5] / .25, (pose[..., 6] - .06) / .03], -1)
 
 
-def decode(g, centre):
+def decode(g, centre, max_lean=45.):
+    """8 numbers -> pose (..., 7); max_lean: deg from the vertical."""
     lean = g[..., 5:7] * .25
     n = lean.norm(dim=-1, keepdim=True)
-    lean = lean * (n.clamp(max=.5236) / n.clamp(min=1e-6))          # 30 deg
+    lean = lean * (n.clamp(max=round(float(np.radians(max_lean)), 4)) / n.clamp(min=1e-6))
     return torch.cat([g[..., :2] * .04 + centre, (g[..., 2:3] + 1.3) * .03, (torch.atan2(g[..., 4], g[..., 3]) / 2)[..., None],
                       lean, (g[..., 7:8] * .03 + .06).clamp(.003, .15)], -1)
 
@@ -70,10 +71,13 @@ class Block(nn.Module):
 
 
 class Generator(nn.Module):
-    def __init__(self, d=160, enc=3, dec=5):
+    """holes: a fifth number per point tells whether the camera measured it (0) or its height is only a guess (1)."""
+
+    def __init__(self, d=160, enc=3, dec=5, holes=False):
         super().__init__()
-        self.group = nn.Sequential(nn.Linear(8, 64), nn.GELU(), nn.Linear(64, d), nn.GELU(), nn.Linear(d, d))
-        self.place = nn.Sequential(nn.Linear(4, d), nn.GELU(), nn.Linear(d, d))
+        self.holes = holes
+        self.group = nn.Sequential(nn.Linear(8 + 2 * holes, 64), nn.GELU(), nn.Linear(64, d), nn.GELU(), nn.Linear(d, d))
+        self.place = nn.Sequential(nn.Linear(4 + holes, d), nn.GELU(), nn.Linear(d, d))
         self.enc = nn.ModuleList(nn.TransformerEncoderLayer(d, 4, 3 * d, 0., "gelu", batch_first=True, norm_first=True) for _ in range(enc))
         self.inp = nn.Sequential(nn.Linear(8, d), nn.GELU(), nn.Linear(d, d))
         self.time = nn.Sequential(nn.Linear(32, d), nn.GELU(), nn.Linear(d, d))
@@ -81,12 +85,17 @@ class Generator(nn.Module):
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 8))
 
     def tokens(self, pts):
-        """pts (B, N_ITEM + N_NEAR, 4): x, y from the item centre, z [0.1 m], 1 = belongs to the item; random order within both parts."""
+        """pts (B, N_ITEM + N_NEAR, 4): x, y from the item centre, z [0.1 m], 1 = belongs to the item; random order within both parts.
+        A fifth column, 1 = height not measured, is used by a network with holes and ignored by others."""
+        if self.holes and pts.shape[-1] == 4:
+            pts = F.pad(pts, (0, 1))
+        pts = pts[..., :4 + self.holes]
         k = N_CENTRE * 3 // 4
         c = torch.cat([pts[:, :k], pts[:, N_ITEM:N_ITEM + N_CENTRE - k]], 1)
         near = torch.cdist(c[..., :3], pts[..., :3]).topk(KNN, largest=False)[1]
-        q = torch.gather(pts[:, None].expand(-1, c.shape[1], -1, -1), 2, near[..., None].expand(-1, -1, -1, 4))
-        rel = torch.cat([(q[..., :3] - c[:, :, None, :3]) * 4, q[..., 3:], c[:, :, None].expand(-1, -1, KNN, -1)], -1)
+        q = torch.gather(pts[:, None].expand(-1, c.shape[1], -1, -1), 2, near[..., None].expand(-1, -1, -1, pts.shape[-1]))
+        around = c[:, :, None].expand(-1, -1, KNN, -1)
+        rel = torch.cat([(q[..., :3] - c[:, :, None, :3]) * 4, q[..., 3:4], around[..., :4], q[..., 4:], around[..., 4:]], -1)
         x = self.group(rel).amax(2) + self.place(c)
         for e in self.enc:
             x = e(x)
@@ -122,21 +131,46 @@ class Generator(nn.Module):
         return g
 
 
-class Discriminator(nn.Module):
-    """Action value Q(s, a) of a grasp from what is between and beside the open jaws."""
+def generator_of(weights, holes=False):
+    """The generator these weights belong to. holes: it also learns which points were not measured; without training that changes nothing."""
+    if holes and weights["place.0.weight"].shape[1] == 4:
+        weights = {**weights, "group.0.weight": F.pad(weights["group.0.weight"], (0, 2)), "place.0.weight": F.pad(weights["place.0.weight"], (0, 1))}
+    net = Generator(holes=weights["place.0.weight"].shape[1] == 5)
+    net.load_state_dict(weights)
+    return net
 
-    def __init__(self):
+
+class Discriminator(nn.Module):
+    """Action value Q(s, a) of a grasp from what is between and beside the open jaws.
+    holes: a further map shows where the camera measured nothing, for example on clear plastic; the height is only a guess there."""
+
+    def __init__(self, holes=False):
         super().__init__()
+        self.holes = holes
         c = lambda i, o, s: nn.Sequential(nn.Conv2d(i, o, 3, s, 1, bias=False), nn.BatchNorm2d(o), nn.ReLU(True))
-        self.net = nn.Sequential(c(3, 32, 1), c(32, 48, 2), c(48, 48, 1), c(48, 96, 2), c(96, 96, 1), c(96, 128, 2), nn.Flatten())
+        self.net = nn.Sequential(c(3 + holes, 32, 1), c(32, 48, 2), c(48, 48, 1), c(48, 96, 2), c(96, 96, 1), c(96, 128, 2), nn.Flatten())
         self.head = nn.Sequential(nn.Linear(128 * PATCH[0] * PATCH[1] // 64 + 5, 192), nn.ReLU(True), nn.Dropout(.1), nn.Linear(192, 96), nn.ReLU(True), nn.Linear(96, 1))
 
     def forward(self, patch, extra):
-        return self.head(torch.cat([self.net(patch), extra], 1))[:, 0]
+        x = patch[:, :3]
+        if self.holes:
+            x = torch.cat([x, patch[:, 3:] if patch.shape[1] > 3 else torch.zeros_like(patch[:, :1])], 1)
+        return self.head(torch.cat([self.net(x), extra], 1))[:, 0]
 
 
-def patches(H, L, scene, item, pose, x0, y0, cell):
-    """Height map around each grasp in the frame of the gripper. H (S, rows, cols) [m], L item ids, scene / item (n,), pose (n, 7)."""
+def value_of(weights, holes=False):
+    """The value network these weights belong to. holes: it also gets the map of the holes; without training it changes nothing."""
+    w = weights["net.0.0.weight"]
+    if holes and w.shape[1] == 3:
+        weights = {**weights, "net.0.0.weight": torch.cat([w, torch.zeros_like(w[:, :1])], 1)}
+    net = Discriminator(weights["net.0.0.weight"].shape[1] == 4)
+    net.load_state_dict(weights)
+    return net
+
+
+def patches(H, L, scene, item, pose, x0, y0, cell, hole=None):
+    """Height map around each grasp in the frame of the gripper. H (S, rows, cols) [m], L item ids, scene / item (n,), pose (n, 7);
+    hole (S, rows, cols): cells without depth, gives a fourth map."""
     dev = pose.device
     u = (torch.arange(PATCH[0], device=dev) + .5) / PATCH[0] * PATCH_SIZE[0] - PATCH_SIZE[0] / 2
     v = (torch.arange(PATCH[1], device=dev) + .5) / PATCH[1] * PATCH_SIZE[1] - PATCH_SIZE[1] / 2
@@ -150,12 +184,14 @@ def patches(H, L, scene, item, pose, x0, y0, cell):
     lean = pose[:, 4:6]                                             # in the frame of the jaws
     lu, lv = lean[:, 0] * c[:, 0, 0] + lean[:, 1] * s[:, 0, 0], -lean[:, 0] * s[:, 0, 0] + lean[:, 1] * c[:, 0, 0]
     rel = h - pose[:, 2, None, None] + (torch.tan(lu)[:, None, None] * u[None, :, None] + torch.tan(lv)[:, None, None] * v[None, None])
-    x = torch.stack([rel.clamp(-.1, .15) * 15, (l == item[:, None, None]).float(), ((l >= 0) & (l != item[:, None, None])).float()], 1)
+    x = torch.stack([rel.clamp(-.1, .15) * 15, (l == item[:, None, None]).float(), ((l >= 0) & (l != item[:, None, None])).float()]
+                    + ([] if hole is None else [(inside & hole[at]).float()]), 1)
     return x, torch.stack([pose[:, 2] / .03 - 1.3, lu * 3, lv * 3, lean.norm(dim=1) * 3, (pose[:, 6] - .06) / .03], 1)
 
 
-def item_points(H, L, x0, y0, cell, rng, n_item=N_ITEM, n_near=N_NEAR, ids=None, least=12):
-    """Points of every item and of its neighbourhood. Returns ids, centres (n, 2), points (n, n_item + n_near, 4) in 0.1 m."""
+def item_points(H, L, x0, y0, cell, rng, n_item=N_ITEM, n_near=N_NEAR, ids=None, least=12, hole=None):
+    """Points of every item and of its neighbourhood. Returns ids, centres (n, 2), points (n, n_item + n_near, 4) in 0.1 m;
+    with hole (cells without depth) a fifth column."""
     out, cen, keep = [], [], []
     for o in (np.unique(L[L >= 0]) if ids is None else ids):
         j, i = np.nonzero(L == o)
@@ -168,10 +204,10 @@ def item_points(H, L, x0, y0, cell, rng, n_item=N_ITEM, n_near=N_NEAR, ids=None,
         k, m = rng.choice(len(j), n_item, len(j) < n_item), rng.choice(len(jj), n_near, len(jj) < n_near)
         j_, i_ = np.r_[j[k], jj[m]], np.r_[i[k], ii[m]]
         c = np.array([x0 + (i.mean() + .5) * cell, y0 + (j.mean() + .5) * cell])
-        out.append(np.c_[(x0 + (i_ + .5) * cell - c[0]) * 10, (y0 + (j_ + .5) * cell - c[1]) * 10, H[j_, i_] * 10, np.arange(n_item + n_near) < n_item])
+        out.append(np.c_[(x0 + (i_ + .5) * cell - c[0]) * 10, (y0 + (j_ + .5) * cell - c[1]) * 10, H[j_, i_] * 10, np.arange(n_item + n_near) < n_item, *([] if hole is None else [hole[j_, i_]])])
         cen.append(c), keep.append(o)
     n = n_item + n_near
-    return np.array(keep, int), np.array(cen, np.float32).reshape(-1, 2), np.array(out, np.float32).reshape(-1, n, 4)
+    return np.array(keep, int), np.array(cen, np.float32).reshape(-1, 2), np.array(out, np.float32).reshape(-1, n, 4 if hole is None else 5)
 
 
 class PolicyNetworks:
@@ -180,30 +216,32 @@ class PolicyNetworks:
     def __init__(self, path, use_gpu=False):
         self.dev = "cuda" if use_gpu and torch.cuda.is_available() else "cpu"
         d = torch.load(path, map_location="cpu", weights_only=True)
-        self.gen, self.dis = Generator(), Discriminator()
+        self.gen, self.dis = generator_of(d["generator"]), value_of(d["discriminator"])
+        self.max_lean = float(d.get("max_lean", 30.))               # deg, older weights know nothing beyond 30
         self.tolerant = d.get("version", 1) >= 2                    # its score includes position errors already
-        self.gen.load_state_dict(d["generator"]), self.dis.load_state_dict(d["discriminator"])
         self.gen.to(self.dev).eval(), self.dis.to(self.dev).eval()
 
     @torch.no_grad()
-    def judge(self, H, L, x0, y0, cell, pose, item):
-        """Score of any grasps, whoever proposed them: one scale for all methods."""
+    def judge(self, H, L, x0, y0, cell, pose, item, hole=None):
+        """Score of any grasps, whoever proposed them: one scale for all methods. hole: cells without depth."""
         if not len(pose):
             return np.zeros(0)
         t = lambda a, d: torch.tensor(np.asarray(a), dtype=d, device=self.dev)
         item = t(item, torch.long)
-        x, e = patches(t(H, torch.float32)[None], t(L, torch.long)[None], torch.zeros_like(item), item, t(pose, torch.float32), x0, y0, cell)
+        hole = None if hole is None else t(hole, torch.bool)[None]
+        x, e = patches(t(H, torch.float32)[None], t(L, torch.long)[None], torch.zeros_like(item), item, t(pose, torch.float32), x0, y0, cell, hole)
         return torch.sigmoid(self.dis(x, e)).cpu().numpy().astype(float)
 
     @torch.no_grad()
-    def __call__(self, H, L, x0, y0, cell, ids, samples=SAMPLES):
-        """Poses (n, 7), scores, item ids; `samples` grasps per item, each one is generated independently."""
-        ids, cen, pts = item_points(H, L, x0, y0, cell, np.random.default_rng(0), ids=ids)
+    def __call__(self, H, L, x0, y0, cell, ids, samples=SAMPLES, hole=None):
+        """Poses (n, 7), scores, item ids; `samples` grasps per item, each one is generated independently. hole: cells without depth."""
+        ids, cen, pts = item_points(H, L, x0, y0, cell, np.random.default_rng(0), ids=ids, hole=hole)
         if not len(ids):
             return np.zeros((0, 7)), np.zeros(0), np.zeros(0, int)
         t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(self.dev)
         g = self.gen.sample(t(pts), samples, rng=torch.Generator(self.dev).manual_seed(0))
-        pose = decode(g, t(cen)[:, None]).reshape(-1, 7)
+        pose = decode(g, t(cen)[:, None], self.max_lean).reshape(-1, 7)
         item = t(ids).repeat_interleave(samples)
-        x, e = patches(t(H.astype(np.float32))[None], t(L.astype(np.int64))[None], torch.zeros_like(item), item, pose, x0, y0, cell)
+        hole = None if hole is None else t(hole)[None]
+        x, e = patches(t(H.astype(np.float32))[None], t(L.astype(np.int64))[None], torch.zeros_like(item), item, pose, x0, y0, cell, hole)
         return pose.cpu().numpy().astype(float), torch.sigmoid(self.dis(x, e)).cpu().numpy().astype(float), item.cpu().numpy()

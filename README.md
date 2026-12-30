@@ -146,23 +146,29 @@ The success rate of the two methods is not measurably different. The grasps came
 
 The piles contain 5 to 16 objects: more than half are household objects and packaging, about 30 % are construction and demolition material, and the rest are random shapes without any real counterpart.
 
+> **Next version.** The published weights were trained with 61 kinds of objects, without the groups "Bags, film and pouches" and "Clear packaging", without the last six construction items and without severe damage. The networks for the full set are being trained. Figures 2, 5 and 6 show the next version; its networks also see where the camera measured no depth. All results in this README belong to the published weights.
+
 | Group | Objects |
 |---|---|
 | Household and packaging (49 kinds) | bottles, jugs, cans, tins, jars, cartons, boxes, trays, cups, mugs, buckets, bags, tubes, lids, film, pans, hangers and others |
-| Construction and demolition (12 kinds) | timber beam, plank, plywood, broken lath, stone, concrete, brick, tile, gypsum board, foam block, foam corner, PVC pipe |
+| Bags, film and pouches (8 kinds) | plastic bag, balled bag, tied bag, film sheet, twisted film, air cushion, pouch, straw |
+| Clear packaging (8 kinds) | cup lid, dome lid, bowl lid, clear cup, clear bowl, salad box, fruit tray, blister pack; bottles, lids and bags of the other groups are often clear as well |
+| Construction and demolition (18 kinds) | timber beam, plank, plywood, broken lath, stone, concrete, brick, tile, gypsum board, foam block, foam corner, PVC pipe, construction film, cement sack, cable, conduit, sheet metal, insulation wool |
 | Random shapes | one to four joined random bodies |
 
 ![Training objects](figures/fig5_training_objects.png)
 
-**Figure 5. All 61 kinds of training objects and three examples of random shapes,** not to scale. The prints are generic and show no real brands.
+**Figure 5. All 83 kinds of training objects and seven examples of random shapes,** not to scale. The prints are generic and show no real brands.
 
 **Weight.** The weight of construction material follows from its volume and density. It ranges from about 3 g for small foam pieces to more than 1.5 kg for bricks.
 
 **Random deformation as data augmentation.** No two objects are the same. Every object gets random proportions, a random size and a random bend, twist, taper and up to three dents. Soft materials deform strongly; stone, glass and thick steel hardly at all. Soft objects also give way between the jaws.
 
+**Severe damage.** On top of that, many objects are folded (a cup lid by 90°, for example), flattened, wrung, buckled, crumpled or torn, often in several ways at once. What happens depends on the material. Stone, brick and glass are left out.
+
 ![Deformation](figures/fig6_deformation.png)
 
-**Figure 6. Random size and deformation.** Left: the undeformed object. Right: random samples, to the same scale within each row.
+**Figure 6. Severe damage.** Left: the undeformed object. Right: examples of severe damage as used in the training piles, to the same scale within each row.
 
 ## Results
 
