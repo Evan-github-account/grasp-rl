@@ -83,7 +83,7 @@ The networks propose and rate grasps for **every** object, including objects tha
 
 ![Removal](figures/fig3_removal.png)
 
-**Figure 3. Before and after the removal.** Top: the grasp with the highest value for every object. Bottom: the grasps that remain, and the reason why the other objects have none (marks beyond the edge of the picture are not shown).
+**Figure 3. Before and after the removal.** Top: the grasp with the highest value for every object. Bottom: the grasps that remain, and the reason why the other objects have none (marks beyond the edge of the picture are not shown). The predictions in Figure 9 start from other random proposals and are refined as well, so the number of objects can differ.
 
 **Input:** height map, object id per cell, all proposed grasps. **Output:** the grasps that can be executed, and one reason for every object without any.
 
@@ -213,7 +213,7 @@ Here learning did **not** improve the success rate. The difference of −1.9 poi
 
 ![Predictions](figures/fig9_predictions.png)
 
-**Figure 9. Predictions on scenes not used for learning.** Scenes 1 and 2 contain construction material, scene 3 unseen shapes. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
+**Figure 9. Predictions on scenes not used for learning.** Scene 1: mostly clear packaging. Scene 2: bags, film and damaged packaging. Scene 3: construction material. The published weights were trained without most of these damaged, soft and clear objects. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
 
 To recompute the table:
 
@@ -225,7 +225,7 @@ python scripts/evaluate.py
 
 With a GPU, the networks and most of the geometry run on it. Small steps remain on the CPU because they are faster there, such as the median filter and connected regions. Without a GPU everything runs on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
 
-One image takes about 0.12 s on a laptop with an RTX 3050 Ti, everything included, measured on the three example scenes. The stacking network needs about 6 ms of that.
+One image takes about 0.12 s on a laptop with an RTX 3050 Ti, everything included, measured on three earlier example scenes. The stacking network needs about 6 ms of that.
 
 ## Interface
 
