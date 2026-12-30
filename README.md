@@ -226,7 +226,7 @@ python scripts/evaluate.py
 
 With a GPU, the networks and most of the geometry run on it. Small steps remain on the CPU because they are faster there, such as the median filter and connected regions. Without a GPU everything runs on the CPU. Both ways give the same height maps and grasps in the examples, up to rounding.
 
-One image takes about 0.12 s on a laptop with an RTX 3050 Ti, everything included, measured on three earlier example scenes. The stacking network needs about 6 ms of that.
+One image of the example scenes (12 objects each) takes about 0.08 s on a laptop with an RTX 3050 Ti, everything included; more objects take longer. The stacking network needs about 6 ms of that.
 
 ## Interface
 
