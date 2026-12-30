@@ -1,4 +1,6 @@
-"""Recomputes the results of the README from results/final_test.npz.
+"""Recomputes the results of the README from results/.
+
+new_piles_test.csv: versions 1.0.0 and 1.1.0 on the same 1,600 piles. final_test.npz: effect of the first stage of learning.
 
 Per set (household, construction, unseen) and method (random, before, after): y = reward, q = predicted value, kind, id = (pile, object).
 """
@@ -8,7 +10,26 @@ from pathlib import Path
 import numpy as np
 
 
+def new_piles():
+    r = list(csv.DictReader(open(Path(__file__).resolve().parents[1] / "results/new_piles_test.csv")))
+    get = lambda k, t=str: np.array([t(x[k]) for x in r])
+    v, n, y, q, clear, pile = get("version"), get("set"), get("success", int), get("value", float), get("clear") == "1", np.char.add(get("set"), get("pile"))
+    print("new piles, success of version 1.0.0 / 1.1.0")
+    for name, k in [(m, n == m) for m in dict.fromkeys(n)] + [("all", n != ""), ("clear objects", clear)]:
+        print(f"  {name:<14}" + " / ".join(f"{100 * y[k & (v == w)].mean():5.1f} % of {(k & (v == w)).sum()}" for w in ("1.0.0", "1.1.0")))
+    _, i = np.unique(pile, return_inverse=True)
+    S = [(np.bincount(i, y * (v == w)), np.bincount(i, v == w)) for w in ("1.0.0", "1.1.0")]
+    rng, d = np.random.default_rng(0), []
+    for _ in range(4000):
+        j = rng.integers(0, i.max() + 1, i.max() + 1)
+        d.append(S[1][0][j].sum() / S[1][1][j].sum() - S[0][0][j].sum() / S[0][1][j].sum())
+    lo, hi = 100 * np.quantile(d, (.025, .975))
+    print(f"  change of all: 95 % interval {lo:+.1f} to {hi:+.1f} points; Brier score " + " / ".join(f"{((q - y)[v == w] ** 2).mean():.3f}" for w in ("1.0.0", "1.1.0")) + "\n")
+
+
 def main():
+    new_piles()
+    print("first stage of learning, gripper alone")
     z = np.load(Path(__file__).resolve().parents[1] / "results/final_test.npz")
     rng, both = np.random.default_rng(0), []
     print("set            random  before   after   change (95 % interval, resampled by pile)   picks   Brier before / after")

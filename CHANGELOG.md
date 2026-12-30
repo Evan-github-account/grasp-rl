@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
+- **New weights.** Second stage of learning with 9,000 further simulated piles, a simulated robot arm and 83 instead of 61 kinds of objects, many severely damaged, soft or clear. On 1,600 new piles, 92.0 % of the picks succeed; version 1.0.0 reaches 88.7 % on the same piles. The predicted values are much closer to the success rate.
+- The proposal network learned as well. Both networks are told where the camera measured no depth.
+- Grasps lean up to 45° instead of 30°. Use `Limits(max_lean=30)` for the former range.
+- New test with eight kinds of piles; `scripts/evaluate.py` recomputes the numbers.
 - New example scenes with clear packaging, bags and damaged objects; the figures of networks, removal, stacking and predictions are redrawn with them.
 - New architecture figures, drawn from the real data of one object, and one style for all figures.
 - New test on a moving conveyor with a simulated robot arm; learning brought no improvement there.

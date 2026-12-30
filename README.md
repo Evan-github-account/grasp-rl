@@ -10,7 +10,7 @@
 
 ## Abstract
 
-Grasp quality is often learned from geometric labels, which only approximate what happens when the gripper closes. Grasp RL learns it from the outcome of picks instead. A fixed proposal network suggests grasps for every object, the gripper tries them in a physics simulation, and a value network learns which ones succeed. Each pick is one episode of one step: the state is a height map, the action is a grasp, and the reward is 1 if the object is carried away. After about 48,000 simulated picks, the success rate on new scenes rose from 87.5 % to 90.6 %, and the error of the predicted values fell clearly, although the values remain too confident. In a smaller test with a simulated robot arm and a moving conveyor, learning brought no improvement (92.1 % before, 90.2 % after, within the uncertainty). All results come from simulation; the model has not been tested on a real robot.
+Grasp quality is often learned from geometric labels, which only approximate what happens when the gripper closes. Grasp RL learns it from the outcome of picks instead. A proposal network suggests grasps for every object, the gripper tries them in a physics simulation, and a value network learns which ones succeed. Each pick is one episode of one step: the state is a height map, the action is a grasp, and the reward is 1 if the object is carried away. Learning had two stages. In the first, about 48,000 picks raised the success rate on new scenes from 87.5 % to 90.6 %. The second used about 600,000 picks, a simulated robot arm and far more varied objects, many of them damaged, soft or clear. On 1,600 new piles with such objects, it raised the success rate from 88.7 % to 92.0 %, and the predicted values are now close to the observed success rate. All results come from simulation; the model has not been tested on a real robot.
 
 ## Contents
 
@@ -49,29 +49,31 @@ The arguments and results are described in [Interface](#interface).
 
 ![Learning loop](figures/fig1_learning_loop.png)
 
-**Figure 1. Learning loop.** The proposal network suggests grasps for each object, and the value network rates them. Chosen grasps are tried in simulation, and the outcomes are stored in a replay buffer. After each round, the value network is fitted to all outcomes so far. Only the value network learns.
+**Figure 1. Learning loop.** The proposal network suggests grasps for each object, and the value network rates them. Chosen grasps are tried in simulation, and the outcomes are stored in a replay buffer. After each round, the value network is fitted to all outcomes so far. The drawing shows the first stage, in which only the value network learns.
 
 **Problem.** Choosing a grasp is treated as a contextual bandit, which is reinforcement learning with episodes of one step:
 
 | Element | Definition |
 |---|---|
 | State $s$ | height map of the scene, computed from one noisy depth image |
-| Action $a$ | grasp $(x, y, z, \psi, \ell_x, \ell_y, w)$: tool centre point, yaw, lean of the approach direction (up to 30°) and width |
+| Action $a$ | grasp $(x, y, z, \psi, \ell_x, \ell_y, w)$: tool centre point, yaw, lean of the approach direction (up to 45°) and width |
 | Reward $r$ | 1 if the gripper lifts the object and carries it sideways without losing it, otherwise 0 |
 | Value $Q(s, a)$ | estimate of the expected reward, that is, of the probability of success |
 | Policy | the allowed action with the highest value for each object |
 
 **Disturbances.** Every simulated pick is executed with a random position error (standard deviation 12 mm along and 6 mm across the conveyor direction, and 6° in yaw). The network therefore learns which grasps still work when the gripper is slightly off.
 
-**Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. It is not changed by the reinforcement learning, so the policy can only be as good as its proposals. During learning, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too.
+**Actions.** A diffusion transformer, trained beforehand on geometric grasp labels, proposes 48 grasps per object. The policy can only be as good as these proposals. During the first stage, a randomly shifted copy of each proposal is added, so that actions outside the usual proposals are explored too.
 
 **Removal.** A separate step decides which actions are allowed; see [below](#collision-and-stacking-removal).
 
-**Learning.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
+**Learning, first stage.** Learning runs for 5 rounds on 400 new piles each, with up to 24 picks per pile. Half of the picks are drawn by a softmax of the current values, the other half at random. After each round, $Q$ is fitted to all outcomes so far:
 
 $$\min_\theta \; \mathbb{E}_{(s,a,r)} \left[ -r \log Q_\theta(s,a) - (1-r) \log (1 - Q_\theta(s,a)) \right]$$
 
-The value network starts from weights that were trained on geometric grasp labels. These weights are the "before learning" baseline in the results.
+The value network starts from weights that were trained on geometric grasp labels. These weights are the "before learning" baseline of the first stage.
+
+**Learning, second stage.** Both networks continue from the first stage with the outcomes of 9,000 further piles, in which each pick includes a recorded movement of a robot arm to the bin. About 72,000 grasps were tried five times each, 144,000 once, and 45,000 two or three times in 4,000 piles with severely damaged, soft and clear objects. $Q$ is fitted to the average reward of each grasp and then adjusted to the success rate in 650 piles kept out of the learning. The proposal network learns as well: from grasps that held every time (30 %), its own grasps with a high value (40 %) and geometric labels (30 %). Both networks are now told where the camera measured no depth.
 
 ![Networks](figures/fig2_networks.png)
 
@@ -83,7 +85,7 @@ The networks propose and rate grasps for **every** object, including objects tha
 
 ![Removal](figures/fig3_removal.png)
 
-**Figure 3. Before and after the removal.** Top: the grasp with the highest value for every object. Bottom: the grasps that remain, and the reason why the other objects have none (marks beyond the edge of the picture are not shown). The predictions in Figure 9 start from other random proposals and are refined as well, so the number of objects can differ.
+**Figure 3. Before and after the removal.** Top: the grasp with the highest value for every object. Bottom: the grasps that remain, and the reason why the other objects have none (marks beyond the edge of the picture are not shown). The predictions in Figure 8 start from other random proposals and are refined as well, so the number of objects can differ.
 
 **Input:** height map, object id per cell, all proposed grasps. **Output:** the grasps that can be executed, and one reason for every object without any.
 
@@ -92,7 +94,7 @@ The networks propose and rate grasps for **every** object, including objects tha
 | 1. Hidden areas | Cells the camera cannot see get the height of the highest cell beside them | never; this makes the next steps careful |
 | 2. Stacking | A small network looks at the heights and outlines around each object. The geometric alternative compares the heights on both sides of its outline | the object lies below another one; geometric: something else is more than 1 cm higher along more than 12 % of the outline |
 | 3. Open gripper | Place the fingers and the housing at the grasp and compare them with the height map | the gripper would have to be raised by 12 mm or more to stay clear |
-| 4. Limits | Finger tips below the top of the object, opening, lean, score | less than 14 mm deep, an opening outside 20 to 125 mm, a lean over 30°, or a score of 0.02 or less |
+| 4. Limits | Finger tips below the top of the object, opening, lean, score | less than 14 mm deep, an opening outside 20 to 125 mm, a lean over 45°, or a score of 0.02 or less |
 | 5. Closing | Follow the finger tips from open to closed | a finger would sweep into another object |
 | 6. Duplicates | Keep the highest scores | two better grasps lie within 25 mm, or the object already has 3 |
 
@@ -146,7 +148,7 @@ The success rate of the two methods is not measurably different. The grasps came
 
 The piles contain 5 to 16 objects: more than half are household objects and packaging, about 30 % are construction and demolition material, and the rest are random shapes without any real counterpart.
 
-> **Next version.** The published weights were trained with 61 kinds of objects, without the groups "Bags, film and pouches" and "Clear packaging", without the last six construction items and without severe damage. The networks for the full set are being trained. Figures 2, 5 and 6 show the next version; its networks also see where the camera measured no depth. All results in this README belong to the published weights.
+The first stage used 61 of the kinds below. The groups "Bags, film and pouches" and "Clear packaging", the last six construction items and the severe damage were added in the second stage.
 
 | Group | Objects |
 |---|---|
@@ -172,50 +174,49 @@ The piles contain 5 to 16 objects: more than half are household objects and pack
 
 ## Results
 
-The learning and all picking tests used `removal="geometry"`; Figure 9 shows the default, `removal="model"`.
+**Test on new piles.** Both versions pick every object that has an allowed grasp, each time from the untouched pile, with a random position error and a recorded movement of the simulated robot arm on its way to the bin. There are eight sets of 200 piles that were not used for learning; the settings are the default ones.
 
-![Learning curve](figures/fig7_learning.png)
+| Objects | First stage (1.0.0) | Second stage (1.1.0) |
+|---|---|---|
+| Household objects and packaging | 92.1 % of 1,177 | 95.6 % of 1,144 |
+| The same, many of them severely damaged | 89.7 % of 1,023 | 93.0 % of 991 |
+| Damaged, with bags and film | 87.6 % of 966 | 92.0 % of 926 |
+| Damaged, with bags and film, bottles and lids often clear | 86.3 % of 929 | 88.2 % of 903 |
+| Mostly clear packaging | 84.3 % of 959 | 89.7 % of 930 |
+| Everything mixed with construction and demolition material | 88.1 % of 862 | 91.0 % of 813 |
+| Construction and demolition material | 92.0 % of 927 | 92.8 % of 898 |
+| Unusual shapes, never used for learning | 88.5 % of 1,277 | 92.4 % of 1,201 |
+| **All** | **88.7 % of 8,120** | **92.0 % of 7,806** |
+| Only the clear objects in all sets | 80.2 % of 804 | 87.9 % of 771 |
 
-**Figure 7. Learning curve** on 150 test piles per set that were not used for learning. (a) Success of the policy; the bands show one standard error. (b) Mean squared error of the predicted value (Brier score); lower is better. The first point is the state before learning.
+The change is +3.3 points (95 % interval +2.5 to +4.2, resampled by pile). The second version finds an allowed grasp for slightly fewer objects, so it makes 4 % fewer picks.
 
-**Final test.** The final comparison uses 200 new piles per set that were used for nothing else. The policy picks every object that has an allowed grasp, each time from the untouched pile. Both versions get the same proposals and the same random errors.
+![Results](figures/fig7_results.png)
 
-| Objects | Random allowed grasp | Before learning | After learning | Change (95 % interval) | Picks |
+**Figure 7. Test on new piles.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 40 picks are left out. The dashed line is a perfect prediction.
+
+**What the results show.**
+
+- The values can now be read as a rough probability of success in this simulation. Picks with a value above 0.9 (mean 0.97) succeeded in 96 % of the cases, those between 0.8 and 0.9 in 83 % and those between 0.7 and 0.8 in 73 %. The mean squared error fell from 0.108 to 0.063.
+- Air cushions (57 %), flat fish tins (68 %), loose film (71 %), plywood (75 %) and rings (76 %) remain the most difficult, with 40 to 67 picks each.
+- [Grasp Diffusion](https://github.com/Evan-github-account/grasp-diffusion) 1.2.0 has the same proposal design with a larger second network and reaches 93.3 % on the same piles.
+
+**What the first stage of learning contributed.** This test compares version 1.0.0 with its starting weights, on 200 other piles per set. Both get the same proposals and the same random errors. The gripper alone lifts the object, without the arm, and `removal="geometry"` was used:
+
+| Objects | Random allowed grasp | Before learning | After the first stage | Change (95 % interval) | Picks |
 |---|---|---|---|---|---|
 | Household and packaging | 88.3 % | 88.7 % | 92.6 % | +3.9 (+2.3 to +5.5) points | 1,278 |
 | Construction and demolition | 87.3 % | 87.7 % | 89.9 % | +2.2 (+0.5 to +3.7) points | 1,114 |
 | Unseen shapes | 85.5 % | 86.5 % | 89.6 % | +3.1 (+1.6 to +4.7) points | 1,635 |
 | **All** | 86.9 % | 87.5 % | **90.6 %** | +3.1 (+2.1 to +4.1) points | 4,027 |
 
-![Results](figures/fig8_results.png)
+On a moving conveyor with a simulated robot arm, the first stage brought no improvement: 210 of 228 picks (92.1 %) succeeded before and 222 of 246 (90.2 %) after it, a difference within the statistical uncertainty. Version 1.1.0 has not been tested on the conveyor.
 
-**Figure 8. Final test.** (a) Success with 95 % confidence intervals. The axis starts at 70 %. (b) Predicted value against the observed success rate, all sets together; groups with fewer than 25 picks are left out. The dashed line is a perfect prediction.
+![Predictions](figures/fig8_predictions.png)
 
-"Unseen shapes" are ten unusual shapes such as rings, cones, elbows and stars that were never used for learning.
+**Figure 8. Predictions on scenes not used for learning.** Scene 1: mostly clear packaging. Scene 2: bags, film and damaged packaging. Scene 3: construction material. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
 
-**Picking from a moving conveyor with a simulated robot arm.** Both versions ran in the same 14 scenes of 25 s, which mix all three groups:
-
-| Objects | Before learning | After learning |
-|---|---|---|
-| Household and packaging | 123 of 139 | 120 of 133 |
-| Construction and demolition | 37 of 38 | 47 of 50 |
-| Unseen shapes | 50 of 51 | 55 of 63 |
-| **All** | **210 of 228 (92.1 %)** | **222 of 246 (90.2 %)** |
-
-Here learning did **not** improve the success rate. The difference of −1.9 points (95 % interval −5.5 to +2.6) is within the statistical uncertainty. On the conveyor, the planner chooses which object to pick and also weighs the time of each pick, which was not part of the learning.
-
-**What the results show.**
-
-- Most of the success comes from the proposals and the contact checks: a random allowed grasp already succeeds in 86.9 % of the picks. Before learning, the network chose hardly better than that.
-- Learning removed about 25 % of the remaining failures.
-- The value after learning separates good from risky picks, but it is too confident and should not be read as an exact probability. Of the 3,921 picks with a value of at least 0.8 (mean 1.00), 92.0 % succeeded. Of the 58 picks with a value below 0.2 (mean 0.05), 29.3 % succeeded.
-- Some objects did not improve. Rings (62.8 % after learning, 64.3 % before) and plywood (67.4 % after, 74.4 % before) remain the most difficult; with 129 and 43 picks, these two changes are within the statistical uncertainty.
-
-![Predictions](figures/fig9_predictions.png)
-
-**Figure 9. Predictions on scenes not used for learning.** Scene 1: mostly clear packaging. Scene 2: bags, film and damaged packaging. Scene 3: construction material. The published weights were trained without most of these damaged, soft and clear objects. Top: height computed from the depth image. Bottom: the best grasp per object. Objects without a mark have no allowed grasp or lie outside the requested area.
-
-To recompute the table:
+To recompute the tables:
 
 ```
 python scripts/evaluate.py
@@ -246,7 +247,7 @@ One image takes about 0.12 s on a laptop with an RTX 3050 Ti, everything include
 | `rot` | yaw and lean x, y, radians |
 | `approach`, `opening` | unit vectors: approach direction and jaw opening direction |
 | `width` | opening between the finger tips at contact, metres |
-| `score` | value Q, 0 to 1; higher is better, but too confident (see [Results](#results)) |
+| `score` | value Q, 0 to 1; higher is better, close to the success rate in simulation (see [Results](#results)) |
 | `id` | object the grasp belongs to |
 | `labels` | the object id per pixel that was used (not sorted) |
 | `rejected` | best grasp of every object without an allowed one, with the `reason`; must not be executed. Objects below another one are only listed with `Limits(explain=True)`, because generating grasps for them takes time |
@@ -263,7 +264,7 @@ The model was trained and tested in simulation with an **angular gripper**: two 
 grasp_rl/          networks, prediction, drawing (collision and stacking removal: package pick-filter)
 weights/           learned weights
 examples/          three simulated scenes that were not used for learning
-results/           learning curve and outcome of every pick of the final test
+results/           outcome of every pick of the tests, learning curve of the first stage
 scripts/           evaluation
 figures/           all figures (PNG)
 tests/             automatic tests
@@ -276,9 +277,10 @@ Run the tests with `pip install -e ".[dev]"` and `python -m pytest`. See [CONTRI
 ## Limitations
 
 - Not yet tested on a real robot. Friction, weight and depth noise are assumptions of the simulation.
-- Learning used the gripper alone on a resting pile. Its advantage there was not confirmed with a simulated robot arm and a moving conveyor.
-- Only the choice among proposals is learned. If no proposal fits an object, learning cannot help.
-- The camera must look down on a flat surface, and approach directions are limited to 30° from vertical.
+- The piles rest during the tests. The first stage showed no advantage on a moving conveyor, and version 1.1.0 has not been tested there.
+- Clear objects are picked less reliably. How the camera sees them is only an approximation in the simulation.
+- If no proposal fits an object, a better value network cannot help.
+- The camera must look down on a flat surface, and approach directions are limited to 45° from vertical. Many robot arms cannot reach all of these poses; the simulated arm reached 78 % of random poses at 45° and 94 % at 30°.
 - The stacking network misses about one in six objects that lie below another one.
 - Always check reachability and collisions with your own robot before executing a grasp.
 - The learning code is not included, because it needs the simulator that tries the grasps. To train networks with your own labelled images, use [Grasp Diffusion](https://github.com/Evan-github-account/grasp-diffusion#training), which has the same inputs and outputs.
